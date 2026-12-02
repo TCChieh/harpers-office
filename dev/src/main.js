@@ -127,6 +127,8 @@ const sprites = ['#ffc6ec', '#fff1a8'].map((c, i) => {
 });
 
 // ------------------------------------------------------------------ agents
+let CROWD = []; // every walking creature (agents + NOVA), filled once they exist
+const AVOID_AHEAD = 2.6, AVOID_SIDE = 1.5, STALL_T = 1.2;
 class Agent {
   constructor(c, room, idx) {
     this.c = c; this.room = room; this.idx = idx;
@@ -157,12 +159,37 @@ class Agent {
     return pts.concat(tail);
   }
   exitWay(r) { const w = r.custom.way; return w.slice(0, -1).reverse().map((v) => toW(r, v)); }
-  go(pts, speed, onArrive) { this.path = pts; this.speed = speed; this.mode = 'walk'; this.atSeat = false; this.arrive = onArrive; }
+  go(pts, speed, onArrive) { this.path = pts; this.speed = speed; this.mode = 'walk'; this.atSeat = false; this.arrive = onArrive; this.best = Infinity; this.stall = 0; this.toSeat = false; }
+  /** Walking direction toward (ux,uz), bent sideways around anyone ahead. Everybody keeps right, so two creatures meeting head-on slide past each other instead of pushing chest to chest. */
+  steer(ux, uz) {
+    const rx = uz, rz = -ux; // this creature's right-hand side
+    let side = 0;
+    for (const o of CROWD) {
+      if (o === this || o.atSeat) continue;
+      const ox = o.pos.x - this.pos.x, oz = o.pos.z - this.pos.z;
+      const ahead = ox * ux + oz * uz; if (ahead <= 0 || ahead > AVOID_AHEAD) continue;
+      const lat = ox * rx + oz * rz; if (Math.abs(lat) > AVOID_SIDE) continue;
+      const w = (1 - ahead / AVOID_AHEAD) * (1 - Math.abs(lat) / AVOID_SIDE);
+      side += (lat > 0.15 ? -1 : 1) * w; // pass on the side away from them; dead ahead → keep right
+    }
+    if (!side) return [ux, uz];
+    const k = Math.max(-1.6, Math.min(1.6, side * 1.6));
+    const vx = ux + rx * k, vz = uz + rz * k, l = Math.hypot(vx, vz);
+    return [vx / l, vz / l];
+  }
+  /** Called when a waypoint stops getting closer: skip it if we are nearly there (someone is standing on it), otherwise step aside and retry. */
+  unstick(d, ux, uz) {
+    this.stall = 0; this.best = Infinity;
+    if (d < 2.5 && (this.path.length > 1 || !this.toSeat)) { this.path.shift(); return; } // (arriving at a seat snaps onto it, so never skip that one)
+    const s = Math.random() < 0.5 ? 1 : -1;
+    this.path.unshift(new THREE.Vector3(this.pos.x + uz * s * 1.6 + ux * 0.6, this.path[0].y, this.pos.z - ux * s * 1.6 + uz * 0.6));
+  }
   goSeat() {
     if (this.atSeat && roomOf(this.pos) === this.room) { this.mode = 'sit'; return; }
     const s = this.seat();
     const inter = this.room.custom.way.map((v) => toW(this.room, v));
     this.go(this.plan(s.p, this.room, inter), 4.8, () => { this.atSeat = true; this.mode = 'sit'; this.pos.copy(s.p); this.yawT = s.yaw; });
+    this.toSeat = true;
   }
   wander() {
     const r = Math.random();
@@ -200,10 +227,16 @@ class Agent {
       else {
         const dx = tgt.x - this.pos.x, dz = tgt.z - this.pos.z, d = Math.hypot(dx, dz);
         const step = this.speed * dt;
-        const nx = d <= step ? tgt.x : this.pos.x + (dx / d) * step, nz = d <= step ? tgt.z : this.pos.z + (dz / d) * step;
-        if (!world.canStep(this.pos.x, this.pos.z, nx, nz, 1.0)) { anim = 'idle'; this.yawT = Math.atan2(dx, dz); } // wait at the kerb
-        else if (d <= step) { this.pos.x = tgt.x; this.pos.z = tgt.z; this.path.shift(); }
-        else { this.pos.x += (dx / d) * step; this.pos.z += (dz / d) * step; this.yawT = Math.atan2(dx, dz); }
+        const ux = d > 1e-6 ? dx / d : 0, uz = d > 1e-6 ? dz / d : 0;
+        const [vx, vz] = d <= step ? [ux, uz] : this.steer(ux, uz);
+        const nx = d <= step ? tgt.x : this.pos.x + vx * step, nz = d <= step ? tgt.z : this.pos.z + vz * step;
+        if (!world.canStep(this.pos.x, this.pos.z, nx, nz, 1.0)) { anim = 'idle'; this.yawT = Math.atan2(dx, dz); this.stall = 0; this.best = Infinity; } // wait at the kerb (not stuck)
+        else if (d <= step) { this.pos.x = tgt.x; this.pos.z = tgt.z; this.path.shift(); this.best = Infinity; this.stall = 0; }
+        else {
+          this.pos.x = nx; this.pos.z = nz; this.yawT = Math.atan2(vx, vz);
+          // stuck detection: is this waypoint still getting closer?
+          if (d < this.best - 0.05) { this.best = d; this.stall = 0; } else if ((this.stall += dt) > STALL_T) this.unstick(d, ux, uz);
+        }
       }
     } else if (this.mode === 'sit' || this.mode === 'sitwait' || this.mode === 'lounge') {
       anim = 'sit';
@@ -229,6 +262,7 @@ class Agent {
 
 const agents = ROOMS.map((def, i) => { const c = createCreature(def); c.root.scale.setScalar(1.3); c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; }); return new Agent(c, rooms[i], i); });
 const nova = new Agent(createNova(), lobby, 7);
+CROWD = [...agents, nova];
 world.obstacles.push(...agents.map((a) => ({ pos: a.pos, r: 1.0 })), { pos: nova.pos, r: 0.9 }); // cars yield to agents
 nova.c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
 nova.wander = function () {
