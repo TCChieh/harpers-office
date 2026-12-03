@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { G, BLOCK, CAMPUS, COLORS } from './config.js';
 import { neon, std, box, cyl, sphere, canvasTex, rand, setDayNeon, clamp, lerp } from './util.js';
 import { buildParks } from './parks.js';
+import { buildFunpark } from './funpark.js';
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const C = (h) => new THREE.Color(h);
@@ -514,5 +515,6 @@ export function buildWorld(scene, reduced, hourOverride) {
   apply();
 
   ups.push(...buildParks(scene, trees, state, reduced).ups);
+  ups.push(...buildFunpark(scene, state, reduced).ups);
   return { ups, state, sun, obstacles, cars, canStep, crossStep };
 }
