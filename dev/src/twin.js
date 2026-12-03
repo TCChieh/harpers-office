@@ -43,6 +43,16 @@ export function buildTwin(scene, reduced) {
         gl_FragColor = vec4(clamp(col, 0., 4.), 1.); }` }));
   mapTop.rotation.x = -Math.PI / 2; mapTop.position.y = TOP + 0.01; g.add(mapTop);
 
+  // ---- urban fabric the skyline must leave room for: parks, a river and an elevated MRT loop
+  const PARKS = [{ x: -2.45, z: 0.35, r: 0.95 }, { x: 2.3, z: -2.25, r: 0.75 }, { x: -1.2, z: -3.3, r: 0.6 }];
+  const riverZ = (x) => 2.95 + Math.sin(x * 0.9 + 0.5) * 0.55;
+  const RIVER = [];
+  for (let x = -R; x <= R; x += 0.08) { const z = riverZ(x); if (Math.hypot(x, z) < R - 0.25) RIVER.push(new THREE.Vector3(x, 0, z)); }
+  const mrt = new THREE.CatmullRomCurve3(Array.from({ length: 12 }, (_, k) => { const a = (k / 12) * Math.PI * 2, r = 3.55 + Math.sin(a * 3) * 0.3; return new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r); }), true);
+  const MRT_PTS = mrt.getSpacedPoints(240);
+  const near = (pts, x, z, d) => pts.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < d * d);
+  const inPark = (x, z, m = 0) => PARKS.find((p) => Math.hypot(x - p.x, z - p.z) < p.r + m);
+
   // ---- holographic skyline: a Xinyi-style district rising toward Taipei 101 in the middle
   const N = 15, cell = (R * 1.36) / N;
   const cells = [];
@@ -50,6 +60,7 @@ export function buildTwin(scene, reduced) {
     const x = (i - (N - 1) / 2) * cell, z = (j - (N - 1) / 2) * cell, r = Math.hypot(x, z);
     if (r > R - 0.4 || r < 1.0) continue;
     if (i % 4 === 3 || j % 4 === 3) continue; // mini streets
+    if (inPark(x, z, 0.1) || near(RIVER, x, z, 0.5) || near(MRT_PTS, x, z, 0.3)) continue;
     const core = Math.max(0, 1 - r / 2.8);       // the CBD hugs the tower
     const h = 0.12 + Math.pow(Math.random(), 2.2) * 1.1 * (1 - (r / R) * 0.65) + core * core * rand(0.6, 1.5);
     cells.push({ x, z, r, h, w: rand(0.62, 0.86) });
@@ -130,6 +141,74 @@ export function buildTwin(scene, reduced) {
           gl_FragColor = vec4((uColor*.5 + vec3(.4)) * (uA*.35 + pk*1.8*uA + pk*.6), 1.); }`,
       transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     g.add(m); return u;
+  });
+
+  // ---- parks: glowing lawn discs with a contour grid
+  const parkU = { uTime: holoU.uTime, uA: { value: 0.5 } };
+  const parkMat = new THREE.ShaderMaterial({ uniforms: parkU,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform float uTime, uA; varying vec2 vUv;
+      void main(){ vec2 p = vUv*2. - 1.; float r = length(p); float edge = smoothstep(.82, .97, r) * (1. - smoothstep(.97, 1., r));
+        float grid = step(.92, fract(p.x*6.)) + step(.92, fract(p.y*6.)); float pulse = .5 + .5*sin(r*14. - uTime*2.);
+        gl_FragColor = vec4(vec3(.2, 1., .45) * uA * (.22 + grid*.12 + edge*1.4 + pulse*.08), 1.); }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  PARKS.forEach((p) => { const d = new THREE.Mesh(new THREE.CircleGeometry(p.r, 48), parkMat); d.rotation.x = -Math.PI / 2; d.position.set(p.x, TOP + 0.015, p.z); g.add(d); });
+
+  // ---- trees: parks, river banks and mini-street avenues
+  const treeAt = [];
+  PARKS.forEach((p) => { for (let k = 0; k < p.r * 34; k++) { const a = rand(0, 6.283), rr = Math.sqrt(Math.random()) * (p.r - 0.12); treeAt.push([p.x + Math.cos(a) * rr, p.z + Math.sin(a) * rr, rand(0.8, 1.25)]); } });
+  RIVER.forEach((p, i) => { if (i % 3) return; for (const s2 of [-1, 1]) if (Math.random() < 0.75) { const x = p.x + rand(-0.05, 0.05), z = p.z + s2 * rand(0.32, 0.42); if (Math.hypot(x, z) < R - 0.3 && !near(MRT_PTS, x, z, 0.15)) treeAt.push([x, z, rand(0.7, 1)]); } });
+  for (let i = 0; i < N; i++) if (i % 4 === 3) { const c0 = (i - (N - 1) / 2) * cell;
+    for (let u = -R; u <= R; u += 0.42) for (const [x, z] of [[c0 + 0.13, u], [u, c0 + 0.13]]) {
+      const r = Math.hypot(x, z); if (r > R - 0.4 || r < 1.1 || inPark(x, z, 0.1) || near(RIVER, x, z, 0.45) || Math.random() < 0.3) continue;
+      treeAt.push([x, z, rand(0.6, 0.85)]); } }
+  const crownG = new THREE.IcosahedronGeometry(0.085, 0); crownG.translate(0, 0.16, 0);
+  const trunkGeo = new THREE.CylinderGeometry(0.012, 0.016, 0.1, 4); trunkGeo.translate(0, 0.05, 0);
+  const treeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#4dff8a'), fog: false });
+  const trunkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#6fdca0').multiplyScalar(0.6), fog: false });
+  const crowns = new THREE.InstancedMesh(crownG, treeMat, treeAt.length), trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeAt.length);
+  treeAt.forEach(([x, z, k], i) => { m4.compose(v.set(x, TOP + 0.02, z), q.setFromEuler(new THREE.Euler(0, rand(0, 6), 0)), s.set(k, k * rand(0.9, 1.3), k)); crowns.setMatrixAt(i, m4); trunks.setMatrixAt(i, m4); });
+  g.add(crowns, trunks);
+
+  // ---- river with flowing current
+  const riverU = { uTime: holoU.uTime, uA: { value: 0.6 }, uSp: { value: 0 } };
+  let riverMesh;
+  { const pos = [], uv = [], idx = [], W0 = 0.2;
+    RIVER.forEach((p, i) => { const a = RIVER[Math.max(0, i - 1)], b = RIVER[Math.min(RIVER.length - 1, i + 1)];
+      const tx = b.x - a.x, tz = b.z - a.z, l = Math.hypot(tx, tz) || 1, nx = -tz / l, nz = tx / l;
+      pos.push(p.x + nx * W0, 0, p.z + nz * W0, p.x - nx * W0, 0, p.z - nz * W0); uv.push(i / 12, 0, i / 12, 1);
+      if (i) { const k = i * 2; idx.push(k - 2, k - 1, k, k - 1, k + 1, k); } });
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
+    riverMesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: riverU,
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: `uniform float uTime, uA, uSp; varying vec2 vUv;
+        void main(){ float bank = 1. - smoothstep(.0, .18, min(vUv.y, 1. - vUv.y));
+          float flow = step(.75, fract(vUv.x*1.5 - uSp + sin(vUv.y*6.283)*.15)) * (1. - abs(vUv.y - .5)*1.6);
+          gl_FragColor = vec4(vec3(.2, .65, 1.) * uA * (.35 + bank*1.2 + flow*.9), 1.); }`,
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    riverMesh.position.y = TOP + 0.02; g.add(riverMesh); }
+
+  // ---- elevated MRT loop: viaduct on piers, a train running round it
+  const MRT_Y = TOP + 0.42;
+  const trackPts = mrt.getSpacedPoints(200).map((p) => p.clone().setY(MRT_Y));
+  const trackMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd27a').multiplyScalar(1.4), fog: false });
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(trackPts, true), 240, 0.028, 5, true), trackMat));
+  const piers = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.018, 0.024, 0.4, 5).translate(0, 0.2, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color('#8fa8d8'), fog: false }), 36);
+  for (let k = 0; k < 36; k++) { const p = mrt.getPointAt(k / 36); m4.compose(v.set(p.x, TOP + 0.02, p.z), q.identity(), s.set(1, 1, 1)); piers.setMatrixAt(k, m4); }
+  g.add(piers);
+  const trainMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffffff').multiplyScalar(2.2), fog: false });
+  const train = [0, 1, 2, 3].map(() => { const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.07, 0.2), trainMat); g.add(c2); return c2; });
+  const stations = [0.08, 0.42, 0.75].map((u) => { const p = mrt.getPointAt(u); const st = box(0.34, 0.04, 0.34, std('#e8eefc', { emissive: new THREE.Color('#9fb8ff'), emissiveIntensity: 0.4 }), p.x, MRT_Y - 0.05, p.z); g.add(st); return u; });
+
+  // ---- IoT sensor pins on rooftops: pulsing rings
+  const sensorCells = cells.filter((c) => c.h < 0.6 && c.r > 1.6).sort(() => Math.random() - 0.5).slice(0, 9);
+  const pingMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const pins = sensorCells.map((c, i) => {
+    const y0 = TOP + c.h + 0.02, pin = new THREE.Group(); pin.position.set(c.x, y0, c.z); g.add(pin);
+    pin.add(cyl(0.008, 0.008, 0.28, new THREE.MeshBasicMaterial({ color: 0xdfe8ff }), 4, 0, 0.14, 0));
+    const head = sphere(0.04, new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false }), 0, 0.3, 0, 8); pin.add(head);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.08, 24), pingMat.clone()); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.01; pin.add(ring);
+    return { head, ring, ph: i * 0.37 };
   });
 
   // layer extras
@@ -236,6 +315,18 @@ export function buildTwin(scene, reduced) {
       }
       streams.mat.uniforms.uColor.value.copy(c).lerp(white, 0.5).multiplyScalar(1.5); streams.commit();
       arcs.forEach((u) => (u.uA.value = idx === 2 ? 0.5 + env : 0.35));
+      // parks & trees light up on the Green layer, river swells on Flood, sensors ping on Network
+      const greenK = idx === 3 ? env : 0, floodK = idx === 4 ? env : 0;
+      parkU.uA.value = 0.45 + greenK * 1.2;
+      treeMat.color.setRGB(0.3, 1, 0.54).multiplyScalar(0.75 + greenK * 1.6);
+      riverU.uA.value = 0.55 + floodK * 1.1; riverU.uSp.value += dt * (0.5 + floodK * 2.5) * (reduced ? 0.3 : 1);
+      riverMesh.position.y = TOP + 0.02 + floodK * 0.04;
+      const tr = (t * (reduced ? 0.008 : 0.025)) % 1;
+      train.forEach((c2, k) => { const u = (tr - k * 0.013 + 1) % 1, p = mrt.getPointAt(u), tg = mrt.getTangentAt(u);
+        c2.position.set(p.x, MRT_Y + 0.06, p.z); c2.rotation.y = Math.atan2(tg.x, tg.z); });
+      pins.forEach((p) => { const ph = ((t * 0.6 + p.ph) % 1); p.ring.scale.setScalar(1 + ph * 3.5);
+        p.ring.material.opacity = (1 - ph) * (idx === 2 ? 0.6 + env * 0.4 : 0.45);
+        p.ring.material.color.copy(c).lerp(white, 0.4); p.head.material.color.copy(c).lerp(white, 0.5).multiplyScalar(1.5 + Math.sin(t * 4 + p.ph * 9) * 0.5); });
       water.material.opacity = idx === 4 ? env * 0.45 : 0; water.position.y = TOP + 0.05 + env * 0.35;
       scan.material.opacity = idx === 5 ? env : 0; scan.position.x = ((t * 1.6) % 12) - 6; scan.rotation.z = Math.PI / 2;
       net.material.opacity = idx === 2 ? env : 0;
