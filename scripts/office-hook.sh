@@ -2,7 +2,9 @@
 # Harper's Office — session presence hook.
 # Called by Claude Code command hooks. Reads the hook JSON on stdin and writes
 # ~/.claude/lets-office/roster.js. Stores ONLY: session id, project folder
-# name, status, process id, start/update time. Never stores prompt content.
+# name, status, process id, start/update time, the optional lab key from
+# <project>/.claude/office-lab, and for subagents their id, type and status.
+# Never stores prompt content.
 #
 # Written almost entirely with bash built-ins: on Windows (Git Bash) every
 # external program costs ~0.1 s, and hooks run on every tool call.
@@ -12,6 +14,7 @@ exec 1>/dev/null 2>/dev/null
 OFFICE_DIR="${LETS_OFFICE_DIR:-$HOME/.claude/lets-office}"
 [ -n "${LETS_OFFICE_DEBUG:-}" ] && exec 2>>"$OFFICE_DIR/hook.log" && set -x
 STATE="$OFFICE_DIR/state.tsv"
+SUBS="$OFFICE_DIR/subs.tsv"
 ROSTER="$OFFICE_DIR/roster.js"
 LOCK="$OFFICE_DIR/.hooklock"   # (v1 used a .lock directory; a different name avoids a stuck leftover)
 TAB=$'\t'
@@ -33,9 +36,21 @@ get cwd; CWD="$REPLY"; [ -n "$CWD" ] || CWD="${CLAUDE_PROJECT_DIR:-}"
 CWD="${CWD//\\\"/}"; CWD="${CWD//\\\\//}"; CWD="${CWD//\\//}"    # Windows C:\\Users\\x → C:/Users/x
 while [ "${CWD%/}" != "$CWD" ]; do CWD="${CWD%/}"; done
 PROJECT="${CWD##*/}"
-PROJECT="${PROJECT//[$'\t\r\n"\\<>`$']/}"; PROJECT="${PROJECT:0:48}"
+BADCH=$'\t\r\n"\\<>`$'   # characters never allowed into roster.js (bash 3.2-safe: pattern built from a variable)
+PROJECT="${PROJECT//[$BADCH]/}"; PROJECT="${PROJECT:0:48}"
 
 if [ -n "${EPOCHSECONDS:-}" ]; then NOW=$EPOCHSECONDS; else NOW=$(date +%s); fi
+
+# subagent? (tool events inside a subagent carry agent_id / agent_type)
+get agent_id;   AID="${REPLY//[^A-Za-z0-9_-]/}"; AID="${AID:0:64}"
+get agent_type; ATYPE="${REPLY//[$BADCH]/}"; ATYPE="${ATYPE:0:40}"
+
+# optional per-project lab pin: first word of <cwd>/.claude/office-lab (e.g. "flood")
+LAB=""
+if [ -n "$CWD" ] && [ -f "$CWD/.claude/office-lab" ]; then
+  read -r LAB < "$CWD/.claude/office-lab" 2>/dev/null
+  LAB="${LAB%% *}"; LAB="${LAB//[^A-Za-z]/}"; LAB="${LAB:0:12}"
+fi
 
 # ---- the long-lived Claude Code process (only looked up on SessionStart) ----
 find_pid() {
@@ -53,7 +68,21 @@ find_pid() {
 
 # ---- decide new status (empty = leave unchanged, "remove" = delete) ----
 STATUS=""
-case "$EVENT" in
+SUBACT=""   # add | work | remove | clear (all subagents of this session)
+if [ -n "$AID" ]; then
+  case "$EVENT" in
+    SubagentStart)            SUBACT="add" ;;
+    SubagentStop)             SUBACT="remove" ;;
+    PreToolUse|PostToolUse)   SUBACT="work" ;;
+  esac
+fi
+[ "$EVENT" = "SessionEnd" ] && SUBACT="clear"
+if [ -n "$SUBACT" ] && [ "$SUBACT" != "clear" ]; then
+  EVENT_FOR_MAIN=""   # a subagent's tool call must not flip the parent's status
+else
+  EVENT_FOR_MAIN="$EVENT"
+fi
+case "$EVENT_FOR_MAIN" in
   SessionStart)      STATUS="idle" ;;
   UserPromptSubmit)  STATUS="working" ;;
   PreToolUse)        get tool_name; [ "$REPLY" = "AskUserQuestion" ] && STATUS="waiting" || STATUS="working" ;;
@@ -80,10 +109,10 @@ set +C
 trap 'rm -f "$LOCK"' EXIT
 
 # ---- read state, update this session, prune dead ones (all in bash) ----
-ids=(); projs=(); sts=(); pids=(); starts=(); upds=()
+ids=(); projs=(); sts=(); pids=(); starts=(); upds=(); labs=()
 found=0
 if [ -f "$STATE" ]; then
-  while IFS="$TAB" read -r id proj st pid start upd; do
+  while IFS="$TAB" read -r id proj st pid start upd lab; do
     [ -n "$id" ] || continue
     if [ "$id" = "$SID" ]; then
       found=1
@@ -91,18 +120,41 @@ if [ -f "$STATE" ]; then
       [ -n "$PROJECT" ] || PROJECT="$proj"
       [ -n "$STATUS" ] || STATUS="$st"
       [ "$EVENT" = "SessionStart" ] && pid="$(find_pid)"
-      st="$STATUS"; proj="$PROJECT"; upd="$NOW"
+      st="$STATUS"; proj="$PROJECT"; lab="$LAB"
+      [ -n "$EVENT_FOR_MAIN" ] && upd="$NOW"
     else
       alive=1
       if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -0 "$pid" 2>/dev/null || alive=0; fi
       [ $((NOW - ${upd:-0})) -gt 43200 ] && alive=0
       [ "$alive" = 1 ] || continue
     fi
-    ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}")
+    ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}"); labs+=("$lab")
   done < "$STATE"
 fi
 if [ "$found" = 0 ] && [ "$STATUS" != "remove" ]; then
-  ids+=("$SID"); projs+=("${PROJECT:-~}"); sts+=("${STATUS:-idle}"); pids+=("$(find_pid)"); starts+=("$NOW"); upds+=("$NOW")
+  ids+=("$SID"); projs+=("${PROJECT:-~}"); sts+=("${STATUS:-idle}"); pids+=("$(find_pid)"); starts+=("$NOW"); upds+=("$NOW"); labs+=("$LAB")
+fi
+
+# ---- subagents: one row per live subagent (parent sid, agent id, type, status, start, update) ----
+s_sid=(); s_aid=(); s_type=(); s_st=(); s_start=(); s_upd=()
+sfound=0
+alive_parent() { local x; for x in "${ids[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
+if [ -f "$SUBS" ]; then
+  while IFS="$TAB" read -r psid aid atype ast astart aupd; do
+    [ -n "$aid" ] || continue
+    if [ "$psid" = "$SID" ] && [ "$aid" = "$AID" ]; then
+      sfound=1
+      [ "$SUBACT" = "remove" ] && continue
+      ast="working"; aupd="$NOW"; [ -n "$ATYPE" ] && atype="$ATYPE"
+    fi
+    [ "$SUBACT" = "clear" ] && [ "$psid" = "$SID" ] && continue
+    alive_parent "$psid" || continue
+    [ $((NOW - ${aupd:-0})) -gt 1800 ] && continue   # a missed SubagentStop: drop after 30 min of silence
+    s_sid+=("$psid"); s_aid+=("$aid"); s_type+=("$atype"); s_st+=("$ast"); s_start+=("${astart:-$NOW}"); s_upd+=("${aupd:-$NOW}")
+  done < "$SUBS"
+fi
+if [ "$sfound" = 0 ] && { [ "$SUBACT" = "add" ] || [ "$SUBACT" = "work" ]; } && alive_parent "$SID"; then
+  s_sid+=("$SID"); s_aid+=("$AID"); s_type+=("${ATYPE:-agent}"); s_st+=("working"); s_start+=("$NOW"); s_upd+=("$NOW")
 fi
 
 # ---- sort by start time (insertion sort on a handful of rows) ----
@@ -116,13 +168,23 @@ for ((i = 0; i < n; i++)); do
   order[$j]=$i
 done
 
-state_out=""; js=""
+state_out=""; js=""; subs_out=""
+for ((m = 0; m < ${#s_aid[@]}; m++)); do
+  subs_out+="${s_sid[$m]}$TAB${s_aid[$m]}$TAB${s_type[$m]}$TAB${s_st[$m]}$TAB${s_start[$m]}$TAB${s_upd[$m]}"$'\n'
+done
 for k in "${order[@]}"; do
-  state_out+="${ids[$k]}$TAB${projs[$k]}$TAB${sts[$k]}$TAB${pids[$k]}$TAB${starts[$k]}$TAB${upds[$k]}"$'\n'
+  state_out+="${ids[$k]}$TAB${projs[$k]}$TAB${sts[$k]}$TAB${pids[$k]}$TAB${starts[$k]}$TAB${upds[$k]}$TAB${labs[$k]}"$'\n'
+  sj=""
+  for ((m = 0; m < ${#s_aid[@]}; m++)); do
+    [ "${s_sid[$m]}" = "${ids[$k]}" ] || continue
+    [ -n "$sj" ] && sj+=","
+    sj+="{\"id\":\"${s_aid[$m]}\",\"type\":\"${s_type[$m]}\",\"status\":\"${s_st[$m]}\",\"started\":$((${s_start[$m]:-0}+0))}"
+  done
   [ -n "$js" ] && js+=","
-  js+="{\"id\":\"${ids[$k]}\",\"project\":\"${projs[$k]}\",\"status\":\"${sts[$k]}\",\"pid\":$((${pids[$k]:-0}+0)),\"started\":$((${starts[$k]:-0}+0)),\"updated\":$((${upds[$k]:-0}+0))}"
+  js+="{\"id\":\"${ids[$k]}\",\"project\":\"${projs[$k]}\",\"status\":\"${sts[$k]}\",\"lab\":\"${labs[$k]}\",\"pid\":$((${pids[$k]:-0}+0)),\"started\":$((${starts[$k]:-0}+0)),\"updated\":$((${upds[$k]:-0}+0)),\"subs\":[$sj]}"
 done
 printf '%s' "$state_out" > "$STATE"
+printf '%s' "$subs_out" > "$SUBS"
 printf 'window.LETS_OFFICE_ROSTER={"updated":%s,"sessions":[%s]};\n' "$NOW" "$js" > "$ROSTER"
 
 # ---- keep the page next to roster.js so it can load it over file:// ----

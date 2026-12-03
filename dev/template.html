@@ -136,6 +136,10 @@ dialog input:focus{outline:none;border-color:#8fb0ff;background:rgba(255,255,255
 #set-rooms .head span{font-size:11px;color:var(--mute);letter-spacing:.08em}
 #set-rooms .row i{width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 10px var(--c)}
 #set-rooms .na{color:var(--mute);text-align:center}
+#set-kw{display:grid;gap:8px} #set-kw .row{display:grid;grid-template-columns:10px 64px 1fr;gap:10px;align-items:center} #set-kw .row i{width:10px;height:10px;border-radius:50%;background:var(--c);box-shadow:0 0 10px var(--c)} #set-kw .row b{font-size:11px;letter-spacing:.1em;color:var(--mute)}
+dialog code{font-family:var(--mono);font-size:12px;background:rgba(255,255,255,.08);padding:1px 5px;border-radius:5px}
+#card .subs{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px} #card .subs span{font-size:11.5px;padding:3px 9px;border-radius:99px;border:1px solid var(--c);color:var(--ink);background:rgba(255,255,255,.04)}
+#roster .who small em{font-style:normal;color:var(--c);margin-left:6px}
 .btns{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .btn{padding:11px 18px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.05);cursor:pointer;font-weight:500}
 .btn.primary{background:linear-gradient(90deg,var(--r0),var(--r2),var(--r4),var(--r6));border:0;color:#06070f;font-weight:700}
@@ -186,6 +190,7 @@ dialog input:focus{outline:none;border-color:#8fb0ff;background:rgba(255,255,255
 @media (max-width:900px){
   #roster{top:auto;bottom:calc(84px + var(--safe-b));right:12px;width:min(300px,calc(100vw - 24px));transform:translateY(10px);opacity:0;pointer-events:none;transition:.3s var(--ease)}
   body.ready #roster.open{opacity:1;transform:none;pointer-events:auto}
+  #roster{max-height:calc(100dvh - 110px - var(--safe-t) - var(--safe-b));overflow:auto}
   #btn-roster{display:grid}
   #card{left:12px;right:12px;width:auto;top:auto;bottom:calc(84px + var(--safe-b));transform:translateY(14px);max-height:46dvh;overflow:auto;padding:18px 18px 14px}
   #card h2{font-size:22px} #card .lede{font-size:12.5px;margin-bottom:10px} #card dl div{padding:7px 0}
@@ -201,10 +206,17 @@ dialog input:focus{outline:none;border-color:#8fb0ff;background:rgba(255,255,255
   .live{padding:5px 7px;margin-top:6px} .live span{display:none}
   #waiting-count{font-size:11px;margin-top:4px}
   #brand-name{max-width:calc(100vw - 230px)}
+  #brand small{display:none}
   #navwrap{left:12px;right:12px;transform:none;max-width:none} body.ready #navwrap{transform:none}
   .nav-btn{padding:10px 12px} .nav-btn kbd{display:none}
   .tag span{display:none} .tag{padding:3px 8px}
   #set-rooms .row,#set-rooms .head{grid-template-columns:10px 1fr 1fr}
+}
+/* phones in landscape: compact clock, card becomes a right-hand side panel */
+@media (max-height:500px) and (orientation:landscape){
+  #clock{min-width:0;padding:8px 12px} #clock-time{font-size:24px} #clock-time small{display:none} #clock-date{font-size:11px}
+  #brand small{display:none}
+  #card{top:calc(10px + var(--safe-t));bottom:calc(70px + var(--safe-b));left:auto;right:12px;width:min(340px,45vw);max-height:none}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001s!important;animation-iteration-count:1!important;transition-duration:.001s!important}
@@ -270,6 +282,7 @@ dialog input:focus{outline:none;border-color:#8fb0ff;background:rgba(255,255,255
     <div><h2 id="set-title">辦公室設定</h2><p>名稱只存在這個瀏覽器（localStorage），不會寫進任何檔案。</p></div>
     <div class="field"><label for="company">公司名稱</label><input id="company" name="company" maxlength="32" autocomplete="off" /></div>
     <div><div id="set-rooms-head" class="field"><label>房間與主管</label></div><div id="set-rooms"></div></div>
+    <div><div class="field"><label>Lab 指派關鍵字</label><p>新 session 會依專案資料夾名稱找到對應的 Lab。用逗號分隔；也可以在專案裡放一個 <code>.claude/office-lab</code> 檔，內容寫 Lab 代號（例如 <code>flood</code>）來指定。都沒對到就依開啟順序。</p></div><div id="set-kw"></div></div>
     <div class="btns">
       <button type="button" id="set-reset" class="btn ghost">恢復預設</button>
       <button type="button" id="set-cancel" class="btn">取消</button>

@@ -33,6 +33,16 @@ export const ROOMS = [
     body: '#ffc6e0', role: 'Crowd simulation', gadget: 'flag',
     flavor: 'Always in a hurry. Can predict where a thousand people will walk next.' },
 ];
+// keywords that send a session to a lab, matched against the project folder name (editable in Settings)
+export const LAB_KW = {
+  heat:  'heat, thermal, temperature, uhi, lst, 熱',
+  air:   'air, aqi, pm25, pm2.5, pollution, emission, 空氣, 空污',
+  data:  'data, platform, server, api, infra, devops, office, plugin, web, app, 資料',
+  green: 'green, tree, ndvi, vegetation, park, canopy, 綠',
+  flood: 'flood, rain, hydro, water, typhoon, drainage, 淹水, 水',
+  sky:   'sky, satellite, remote, sensing, landsat, sentinel, imagery, lidar, 衛星, 遙測',
+  crowd: 'crowd, mobility, traffic, pedestrian, transit, abm, people, 人流, 交通',
+};
 ROOMS.forEach((r, i) => { r.index = i; r.color = COLORS[i]; r.no = String(i + 1).padStart(3, '0'); });
 
 export const LOBBY = { key: 'lobby', type: 'DESK', room: 'Front Desk', gx: 0, gz: 1, color: '#eaf2ff', index: 7,

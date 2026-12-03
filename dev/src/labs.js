@@ -77,8 +77,10 @@ function shell(def, opts = {}) {
     g.add(box(DOOR * 2 - 0.1, 0.08, 0.6, neon(def.color, 1.6), 0, 0.22, dz - 0.1));
   }
   // light inside (stronger at night, see main)
-  const pl = new THREE.PointLight(col.clone().lerp(new THREE.Color('#ffffff'), 0.55), 6, 12, 1.6); pl.position.set(0, 3.2, 0.5); g.add(pl);
-  return { g, floor, fade, light: pl };
+  // (no PointLight: 8 of them made every lit pixel in the scene loop over all 8; the floor glows at night instead, see main)
+  floor.material.emissive = col.clone().lerp(new THREE.Color('#ffffff'), 0.4);
+  floor.material.emissiveIntensity = 0;
+  return { g, floor, fade };
 }
 
 function desk(g, col, z, faceZ = 1, w = 2.6) {
@@ -351,8 +353,8 @@ const DECOR = {
 export function buildLabs(scene) {
   return ROOMS.map((def) => {
     const room = { def, ups: [] };
-    const { g, floor, fade, light } = shell(def);
-    Object.assign(room, { group: g, floor, fade, light });
+    const { g, floor, fade } = shell(def);
+    Object.assign(room, { group: g, floor, fade });
     const d = DECOR[def.key](g, def, room);
     room.ups.push(...d.ups);
     if (!room.custom) {
@@ -371,8 +373,8 @@ export function buildLabs(scene) {
 export function buildDesk(scene, company) {
   const def = LOBBY;
   const room = { def, ups: [] };
-  const { g, floor, fade, light } = shell(def, { noWall: true, glassless: true });
-  Object.assign(room, { group: g, floor, fade, light });
+  const { g, floor, fade } = shell(def, { noWall: true, glassless: true });
+  Object.assign(room, { group: g, floor, fade });
   floor.material = std('#fff8ec');
   // rainbow welcome arc on the floor
   COLORS.forEach((c, i) => { const a = new THREE.Mesh(new THREE.RingGeometry(3.4 + i * 0.22, 3.58 + i * 0.22, 48, 1, 0, Math.PI), std(c)); a.rotation.x = -Math.PI / 2; a.rotation.z = Math.PI; a.position.set(0, 0.22, 1.2); g.add(a); });

@@ -44,7 +44,7 @@ All characters and designs are original.
 
 ## How sessions are tracked
 
-The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop` and `SessionEnd`. Each runs `scripts/office-hook.sh`, which rewrites `~/.claude/lets-office/roster.js`.
+The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd`, `SubagentStart` and `SubagentStop`. Each runs `scripts/office-hook.sh`, which rewrites `~/.claude/lets-office/roster.js`.
 
 | Event | Status |
 |---|---|
@@ -54,10 +54,20 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 | `Notification` of type `permission_prompt` / `elicitation_dialog` | waiting for you |
 | `Notification` of type `idle_prompt` | ignored (not counted as waiting) |
 | `SessionEnd` | removed |
+| `SubagentStart`, or a tool call carrying `agent_id` | a subagent helper appears (the parent's status is not changed) |
+| `SubagentStop` | the helper leaves |
 
-**Privacy:** only the session id, the project folder name, the status, the Claude Code process id and two timestamps are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
+**Privacy:** only the session id, the project folder name, the status, the Claude Code process id, two timestamps, the optional lab key from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
 
-The page polls `roster.js` every 2 seconds. Sessions are seated in the order they started: the N-th open session is manager N (up to seven; extras are listed as waiting for a seat).
+The page polls `roster.js` every 2 seconds and seats each session in the lab that fits its project:
+
+1. **Pin:** a `.claude/office-lab` file in the project whose first word is a lab key (`heat`, `air`, `data`, `green`, `flood`, `sky`, `crowd`).
+2. **Keywords:** otherwise the project folder name is matched against each lab's keywords (e.g. `geo-flood-model` → Flood Lab). Keywords are editable in Settings.
+3. **Fallback:** sessions that match nothing take a free lab, Data Lab first.
+
+A session keeps its lab while it lives. If its own lab was taken, it borrows a free one and moves home once that lab frees up and it is between tasks. Up to seven sessions get a lab; extras wait for a seat.
+
+**Subagents** show up as small copies of their parent creature that follow it around, and are listed on its card.
 
 ## Requirements
 

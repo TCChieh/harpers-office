@@ -1,5 +1,5 @@
 {
-  "description": "Harper's Office presence hooks — status only, never prompt content",
+  "description": "Harper's Office presence hooks \u2014 status only, never prompt content",
   "hooks": {
     "SessionStart": [
       {
@@ -69,6 +69,30 @@
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/office-hook.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/office-hook.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
       {
         "matcher": "*",
         "hooks": [

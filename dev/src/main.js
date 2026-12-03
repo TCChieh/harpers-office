@@ -4,7 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { ROOMS, LOBBY, COLORS, LAYERS, G, ROOM, RING, DEFAULT_COMPANY, STATUS_TEXT } from './config.js';
+import { ROOMS, LOBBY, COLORS, LAYERS, G, ROOM, RING, DEFAULT_COMPANY, STATUS_TEXT, LAB_KW } from './config.js';
 import { setNeon, rand, angDiff, easeInOut, sphere, std, box } from './util.js';
 import { buildWorld } from './world.js';
 import { buildTwin } from './twin.js';
@@ -21,11 +21,11 @@ const HOUR = params.has('hour') ? Math.max(0, Math.min(23.99, parseFloat(params.
 
 // ------------------------------------------------------------------ settings
 const SKEY = 'harpers-office:settings:v2';
-const defaults = () => ({ company: DEFAULT_COMPANY, rooms: ROOMS.map((r) => r.room).concat(LOBBY.room), names: ROOMS.map((r) => r.name) });
+const defaults = () => ({ company: DEFAULT_COMPANY, rooms: ROOMS.map((r) => r.room).concat(LOBBY.room), names: ROOMS.map((r) => r.name), kw: ROOMS.map((r) => LAB_KW[r.key]) });
 let settings = defaults();
 try {
   const s = JSON.parse(localStorage.getItem(SKEY) || 'null');
-  if (s) settings = { company: s.company || settings.company, rooms: settings.rooms.map((d, i) => (s.rooms && s.rooms[i]) || d), names: settings.names.map((d, i) => (s.names && s.names[i]) || d) };
+  if (s) settings = { company: s.company || settings.company, rooms: settings.rooms.map((d, i) => (s.rooms && s.rooms[i]) || d), names: settings.names.map((d, i) => (s.names && s.names[i]) || d), kw: settings.kw.map((d, i) => (s.kw && typeof s.kw[i] === 'string' ? s.kw[i] : d)) };
 } catch (e) { /* storage unavailable */ }
 document.getElementById('intro-title').textContent = settings.company;
 const saveSettings = () => { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch (e) { /* ignore */ } };
@@ -69,7 +69,17 @@ const paths = buildPaths(scene, reduced);
 const rooms = buildLabs(scene);
 const lobby = buildDesk(scene, settings.company);
 const allRooms = [...rooms, lobby];
-scene.traverse((o) => { if (o.isMesh && o.material && o.material.isMeshToonMaterial && !o.material.transparent) { o.castShadow = true; o.receiveShadow = true; } });
+{
+  const bb = new THREE.Vector3();
+  scene.traverse((o) => {
+    if (!(o.isMesh && o.material && o.material.isMeshToonMaterial && !o.material.transparent)) return;
+    o.receiveShadow = true;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    o.geometry.boundingBox.getSize(bb).multiply(o.getWorldScale(new THREE.Vector3()));
+    o.castShadow = bb.y > 0.3 && Math.max(bb.x, bb.z) > 0.25; // flat or tiny things don't need to cast
+  });
+  renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
+}
 scene.updateMatrixWorld(true);
 
 const toW = (room, v) => room.group.localToWorld(v.clone());
@@ -144,7 +154,7 @@ class Agent {
     this.pos = ringPoint(rand(0, PER)); this.pos.x += rand(-0.6, 0.6);
     this.yaw = rand(0, 6); this.yawT = this.yaw;
     this.path = []; this.mode = 'pause'; this.pause = rand(0, 2.5); this.speed = 1.5;
-    this.status = 'offline'; this.applied = null; this.session = null; this.atSeat = false; this.arrive = null; this.look = 0;
+    this.status = 'offline'; this.subs = []; this.minis = []; this.applied = null; this.session = null; this.atSeat = false; this.arrive = null; this.look = 0;
     c.root.position.copy(this.pos); scene.add(c.root);
   }
   seat() { const cu = this.room.custom; return { p: toW(this.room, cu.seat), yaw: this.room.group.rotation.y + cu.seatYaw }; }
@@ -236,6 +246,47 @@ class Agent {
     if (s === 'working') this.goSeat();
     else if (s === 'waiting') { this.path = []; this.mode = this.atSeat ? 'sitwait' : 'wait'; this.yawT = Math.atan2(camera.position.x - this.pos.x, camera.position.z - this.pos.z); }
     else if (['wait', 'sitwait', 'sit', 'walk'].includes(this.mode) || this.atSeat) { this.path = []; this.mode = 'pause'; this.pause = rand(0.4, 1.5); }
+  }
+  /** Subagents show up as little copies of their parent that tag along. */
+  setSubs(list) {
+    this.subs = list.slice(0, 6);
+    if (!this.minis) this.minis = [];
+    const want = new Set(this.subs.map((m) => m.id));
+    this.minis.forEach((m) => { if (!want.has(m.id)) m.leaving = true; });
+    this.subs.forEach((s, k) => {
+      if (this.minis.some((m) => m.id === s.id && !m.leaving)) return;
+      const c = createCreature(this.room.def); c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+      c.root.scale.setScalar(0.01); c.root.position.copy(this.pos); scene.add(c.root);
+      this.minis.push({ id: s.id, c, pos: this.pos.clone(), yaw: this.yaw, k: 0, leaving: false, slot: 0, ph: Math.random() * 6 });
+    });
+  }
+  updateMinis(t, dt) {
+    if (!this.minis || !this.minis.length) return;
+    const alive = this.minis.filter((m) => !m.leaving);
+    alive.forEach((m, i) => (m.slot = i));
+    for (const m of this.minis) {
+      // pop in / shrink away
+      m.k += ((m.leaving ? 0 : 1) - m.k) * Math.min(1, dt * (m.leaving ? 6 : 4));
+      // stand in a little arc behind the parent, hopping along when it walks
+      const n = Math.max(1, alive.length), a = this.yaw + Math.PI + (m.slot - (n - 1) / 2) * 0.75;
+      const r = this.atSeat ? 1.35 : 1.25;
+      const tx = this.pos.x + Math.sin(a) * r, tz = this.pos.z + Math.cos(a) * r;
+      const dx = tx - m.pos.x, dz = tz - m.pos.z, d = Math.hypot(dx, dz);
+      const sp = Math.min(d * 3, 4.5) * dt;
+      if (d > 0.02) { m.pos.x += (dx / d) * Math.min(sp, d); m.pos.z += (dz / d) * Math.min(sp, d); }
+      m.pos.y += (this.pos.y - m.pos.y) * Math.min(1, dt * 10);
+      const moving = d > 0.15;
+      const faceT = moving ? Math.atan2(dx, dz) : Math.atan2(this.pos.x - m.pos.x, this.pos.z - m.pos.z);
+      m.yaw += angDiff(m.yaw, faceT) * Math.min(1, dt * 8);
+      m.c.root.position.copy(m.pos); m.c.root.rotation.y = m.yaw;
+      m.c.root.scale.setScalar(Math.max(0.01, m.k * 0.6));
+      m.c.animate(t + m.ph, dt, moving ? 'walk' : 'idle', 2.2, reduced);
+    }
+    for (const m of this.minis.filter((x) => x.leaving && x.k < 0.03)) {
+      scene.remove(m.c.root);
+      m.c.root.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); [].concat(o.material).forEach((mm) => mm.dispose()); } });
+    }
+    this.minis = this.minis.filter((x) => !(x.leaving && x.k < 0.03));
   }
   update(t, dt) {
     if (this.status !== this.applied) { this.applied = this.status; this.onStatus(this.status); }
@@ -412,8 +463,8 @@ function applyViewOffset(dt) {
   vo += (voT - vo) * Math.min(1, dt * (reduced ? 60 : 5));
   const W = innerWidth, H = innerHeight;
   if (vo < 0.001) { if (camera.view && camera.view.enabled) camera.clearViewOffset(); return; }
-  if (W <= 900) camera.setViewOffset(W, H, 0, H * 0.2 * vo, W, H);
-  else camera.setViewOffset(W, H, -175 * vo, 0, W, H);
+  if (W <= 900 && H > 500) camera.setViewOffset(W, H, 0, H * 0.2 * vo, W, H);
+  else camera.setViewOffset(W, H, -Math.min(175, W * 0.22) * vo, 0, W, H);
 }
 function closeCard() { setCardOffset(false); if (card.hidden) return; card.classList.remove('in'); cardFor = null; setTimeout(() => { if (!cardFor) card.hidden = true; }, reduced ? 0 : 260); }
 $('#card-close').addEventListener('click', () => { closeCard(); goHome(); });
@@ -429,11 +480,14 @@ function showAgentCard(a) {
       <div><dt>Lab</dt><dd>${esc(settings.rooms[i])}</dd></div>
       <div><dt>專長</dt><dd>${esc(def.role)}</dd></div>
       <div><dt>專案</dt><dd>${s ? esc(s.project) : '—'}</dd></div>
+      ${s && s.why ? `<div><dt>為何在這</dt><dd>${esc(s.why)}</dd></div>` : ''}
+      <div><dt>子代理</dt><dd>${a.subs.length ? `${a.subs.length} 位小幫手` : '—'}</dd></div>
       <div><dt>Session</dt><dd class="mono">${s ? esc(s.id.slice(0, 8)) : '—'}</dd></div>
       <div><dt>PID</dt><dd class="mono">${s && s.pid ? s.pid : '—'}</dd></div>
       <div><dt>最後更新</dt><dd data-rel>${s ? relTime(s.updated) : '—'}</dd></div>
     </dl>
-    <p class="hint">${s ? '' : `開第 ${i + 1} 個 Claude Code session，${esc(settings.names[i])}就會上班。`}</p>
+    ${a.subs.length ? `<div class="subs">${a.subs.map((m) => `<span>${esc(m.type || 'agent')}</span>`).join('')}</div>` : ''}
+    <p class="hint">${s ? '' : `專案名稱含有「${esc(kwList(i).slice(0, 3).join('、'))}」等關鍵字的 session 會來這裡；沒對到的依開啟順序補空位。`}</p>
     <div class="actions"><button type="button" data-act="room:${i}">Go to ${esc(settings.rooms[i])}</button></div>`, def.color, a);
 }
 function showRoomCard(r) {
@@ -459,7 +513,7 @@ function refreshHUD() {
   agents.forEach((a, i) => {
     const li = rosterRows[i];
     li.querySelector('b').textContent = settings.names[i];
-    li.querySelector('small').textContent = a.session ? a.session.project : settings.rooms[i];
+    li.querySelector('small').innerHTML = esc(a.session ? a.session.project : settings.rooms[i]) + (a.subs.length ? `<em>+${a.subs.length} 小幫手</em>` : '');
     const st = li.querySelector('.st'); st.className = `st s-${a.status}`; st.textContent = a.status === 'offline' ? '待命' : STATUS_TEXT[a.status];
   });
   rooms.forEach((r, i) => r.sign.set(settings.rooms[i]));
@@ -483,9 +537,11 @@ let lastSig = '';
 function applyRoster(r, mode) {
   const ss = (r && Array.isArray(r.sessions) ? r.sessions : []).filter((s) => s && s.id)
     .sort((a, b) => (a.started - b.started) || String(a.id).localeCompare(String(b.id)));
+  const byLab = assignLabs(ss);
   agents.forEach((a, i) => {
-    const s = ss[i] || null; a.session = s;
+    const s = byLab[i] || null; a.session = s;
     a.status = s && ['working', 'waiting', 'idle'].includes(s.status) ? s.status : (s ? 'idle' : 'offline');
+    a.setSubs(s && Array.isArray(s.subs) ? s.subs : []);
   });
   const extra = Math.max(0, ss.length - 7);
   const waiting = agents.filter((a) => a.status === 'waiting').length;
@@ -493,15 +549,52 @@ function applyRoster(r, mode) {
   live.querySelector('span').textContent = mode === 'demo' ? `示範模式 · ${ss.length} 個 session` : mode === 'on' ? `LIVE · ${ss.length} 個 session${extra ? `（+${extra} 候補）` : ''}` : '尚未連線 · 在 Claude Code 執行 /office';
   $('#waiting-count').textContent = waiting ? `${waiting} 位等你回覆` : '';
   $('#waiting-count').hidden = !waiting;
-  const sig = JSON.stringify(agents.map((a) => [a.status, a.session && a.session.project, a.session && a.session.updated]));
+  const sig = JSON.stringify(agents.map((a) => [a.status, a.session && a.session.project, a.session && a.session.updated, a.subs.map((m) => m.id + m.status)]));
   if (sig !== lastSig) { lastSig = sig; refreshHUD(); }
+}
+/** Which lab does a session belong to? .claude/office-lab pin → keyword in the project name → none (first free lab). */
+const FALLBACK = [2, 0, 1, 3, 4, 5, 6]; // unmatched sessions: Data lab (general dev / on-call) first, then in order
+const seatOf = new Map(); // session id → { lab, why } — sticky while the session lives, so nobody switches labs mid-task
+const kwList = (i) => settings.kw[i].split(/[,，、]/).map((w) => w.trim().toLowerCase()).filter(Boolean);
+function preferredLab(s) {
+  const pin = String(s.lab || '').toLowerCase();
+  if (pin) { const i = ROOMS.findIndex((r) => r.key === pin || r.type.toLowerCase() === pin); if (i >= 0) return { lab: i, why: `專案指定（.claude/office-lab: ${pin}）` }; }
+  const name = String(s.project || '').toLowerCase(), tokens = name.split(/[^a-z0-9\u3400-\u9fff.]+/).filter(Boolean);
+  let best = null;
+  ROOMS.forEach((r, i) => kwList(i).forEach((w) => {
+    const hit = w.length <= 3 && /^[a-z0-9.]+$/.test(w) ? tokens.includes(w) : name.includes(w); // short latin keywords must match a whole word
+    if (hit && (!best || w.length > best.w.length)) best = { lab: i, w };
+  }));
+  return best ? { lab: best.lab, why: `關鍵字「${best.w}」` } : null;
+}
+function assignLabs(ss) {
+  const live = new Set(ss.map((s) => s.id));
+  for (const id of [...seatOf.keys()]) if (!live.has(id)) seatOf.delete(id);
+  const byLab = new Array(7).fill(null), taken = new Set();
+  for (const s of ss) { const p = seatOf.get(s.id); if (p && !taken.has(p.lab)) { byLab[p.lab] = s; taken.add(p.lab); s.why = p.why; } }
+  // someone parked in a stand-in lab goes home once their own lab is free — but only between tasks
+  for (const s of ss) {
+    const cur = byLab.indexOf(s); if (cur < 0 || s.status === 'working' || s.status === 'waiting') continue;
+    const pref = preferredLab(s);
+    if (pref && pref.lab !== cur && !byLab[pref.lab]) { byLab[cur] = null; taken.delete(cur); byLab[pref.lab] = s; taken.add(pref.lab); s.why = pref.why; seatOf.set(s.id, { lab: pref.lab, why: pref.why }); }
+  }
+  // newcomers with a matching lab pick first, so an unmatched session can't take their spot
+  const fresh = ss.filter((s) => !byLab.includes(s)).map((s) => ({ s, pref: preferredLab(s) })).sort((x, y) => (y.pref ? 1 : 0) - (x.pref ? 1 : 0));
+  for (const { s, pref } of fresh) {
+    let lab = pref && !taken.has(pref.lab) ? pref.lab : -1, why = pref ? pref.why : '沒對到關鍵字，依開啟順序補空位';
+    if (lab < 0) { lab = FALLBACK.find((i) => !taken.has(i)) ?? -1; if (pref) why = `${pref.why}（該 Lab 已有人，暫時借用空 Lab）`; }
+    if (lab < 0) continue; // more than 7 sessions: waiting list
+    byLab[lab] = s; taken.add(lab); s.why = why; seatOf.set(s.id, { lab, why });
+  }
+  return byLab;
 }
 function demoRoster() {
   const t = Date.now() / 1000; const base = Math.floor(t) - 3600;
-  const projects = ['geo-flood-model', 'harpers-office', 'thesis-chapter-3', 'soil-moisture-tw', 'notion-sync'];
+  const projects = ['geo-flood-model', 'harpers-office', 'thesis-chapter-3', 'taipei-ndvi-trees', 'notion-sync'];
   const cyc = ['working', 'working', 'waiting', 'idle', 'working', 'idle'];
   return { updated: t, sessions: projects.map((p, i) => ({ id: `demo-${i}-a1b2c3d4`, project: p, pid: 40100 + i, started: base + i * 60, updated: t - i * 7,
-    status: cyc[(Math.floor((t + i * 11) / 9) + i) % cyc.length] })) };
+    status: cyc[(Math.floor((t + i * 11) / 9) + i) % cyc.length],
+    subs: i === 0 ? [{ id: 'agent-d1', type: 'Explore', status: 'working' }, { id: 'agent-d2', type: 'general-purpose', status: 'working' }].slice(0, 1 + (Math.floor(t / 12) % 2)) : i === 3 && Math.floor(t / 20) % 2 ? [{ id: 'agent-d3', type: 'Plan', status: 'working' }] : [] })) };
 }
 function poll() {
   if (DEMO) { applyRoster(demoRoster(), 'demo'); return; }
@@ -527,6 +620,12 @@ function fillSettings() {
       (i < 7 ? `<label for="${idn}" class="sr">主管名字 ${i + 1}</label><input id="${idn}" name="who" maxlength="10" value="${esc(settings.names[i])}" />` : '<span class="na">—</span>');
     rl.appendChild(row);
   });
+  const kl = $('#set-kw'); kl.innerHTML = '';
+  ROOMS.forEach((r, i) => {
+    const row = document.createElement('div'); row.className = 'row'; row.style.setProperty('--c', r.color);
+    row.innerHTML = `<i></i><b>${r.key.toUpperCase()}</b><label for="kw-${i}" class="sr">${esc(settings.rooms[i])} 關鍵字</label><input id="kw-${i}" name="kw" maxlength="200" value="${esc(settings.kw[i])}" />`;
+    kl.appendChild(row);
+  });
 }
 $('#btn-settings').addEventListener('click', () => { fillSettings(); dlg.showModal(); });
 $('#settings-form').addEventListener('submit', (e) => {
@@ -535,6 +634,8 @@ $('#settings-form').addEventListener('submit', (e) => {
   settings.company = f.company.value.trim().slice(0, 32) || DEFAULT_COMPANY;
   [...f.querySelectorAll('input[name=room]')].forEach((inp, i) => (settings.rooms[i] = inp.value.trim().slice(0, 16) || defaults().rooms[i]));
   [...f.querySelectorAll('input[name=who]')].forEach((inp, i) => (settings.names[i] = inp.value.trim().slice(0, 10) || defaults().names[i]));
+  [...f.querySelectorAll('input[name=kw]')].forEach((inp, i) => (settings.kw[i] = inp.value.slice(0, 200)));
+  seatOf.clear(); lastSig = ''; poll();
   saveSettings(); refreshHUD(); dlg.close(); toast('已儲存在這個瀏覽器');
 });
 $('#set-reset').addEventListener('click', () => { settings = defaults(); saveSettings(); fillSettings(); refreshHUD(); toast('已恢復預設'); });
@@ -625,7 +726,8 @@ function adaptQuality(raw) {
     renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
   }
 }
-const clk = new THREE.Clock(); let T = 0;
+const clk = new THREE.Clock(); let T = 0, frameNo = 0;
+const LAB_LOD = 70;
 const center = new THREE.Vector3();
 function frame() {
   requestAnimationFrame(frame);
@@ -643,8 +745,13 @@ function frame() {
   for (const u of world.ups) u(T, dt);
   twin.update(T, dt);
   for (const u of paths.ups) u(T, dt);
-  for (const r of allRooms) for (const u of r.ups) u(T, dt);
+  for (const r of allRooms) {
+    // wall screens redraw + re-upload canvas textures; skip it all while the lab is a few pixels wide
+    if (camera.position.distanceTo(r.group.position) > LAB_LOD) continue;
+    for (const u of r.ups) u(T, dt);
+  }
   agents.forEach((a) => a.update(T, dt));
+  agents.forEach((a) => a.updateMinis(T, dt));
   // soft separation so walkers never merge into one blob
   const crowd = agents;
   for (let i = 0; i < crowd.length; i++) for (let j = i + 1; j < crowd.length; j++) {
@@ -709,19 +816,22 @@ function frame() {
     const k = Math.min(1, Math.max(0, (dd - 14) / 70)), n = world.state.night;
     bloom.strength = (0.32 + k * 0.42) * (0.25 + 0.75 * n); bloom.radius = 0.18 + k * 0.2;
     bloom.threshold = 0.9 + (1 - n) * 0.25;
-    allRooms.forEach((r) => (r.light.intensity = 2 + n * 9));
+    allRooms.forEach((r) => { const m = r.floor.material; if (m.emissive) m.emissiveIntensity = 0.04 + n * 0.32; });
   }
+  if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = (frameNo++ & 1) === 0;
   composer.render();
   updateTags();
 }
 // map legend: current digital-twin layer
 const legend = $('#legend-layer');
 twin.state.onLayer = (i) => { legend.style.setProperty('--c', COLORS[i]); legend.querySelector('b').textContent = LAYERS[i].name; legend.querySelector('small').textContent = LAYERS[i].zh; };
+function fitMaxDistance() { const h = home(); controls.maxDistance = Math.max(200, h.p.distanceTo(h.t) + 10); }
+fitMaxDistance();
 refreshHUD();
 frame();
 
 addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMaxDistance();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); bloom.setSize(innerWidth, innerHeight);
 });
 window.__office = { bloom, scene, agents, rooms, lobby, camera, controls, goHome, viewRoom, viewAgent };
