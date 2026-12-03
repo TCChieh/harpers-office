@@ -20,6 +20,72 @@ export function timeOfDay(override) {
   return { h, day, dusk, night: 1 - day };
 }
 
+// >>> crossing-logic — pure helpers (no THREE), shared by cars, walkers and lab agents; tested headlessly
+/** Junction cycle: X green 7s → yellow 1.5s → all-red .5s → Z green 7s → yellow 1.5s → all-red .5s. `axis` = direction of travel. */
+export const CYC = 18, GREEN = 7;
+export const sigOf = (p, axis) => { // p = junction phase in [0, CYC) → [state 'g'|'y'|'r', seconds of green left]
+  const q = (p + (axis === 'z' ? 9 : 0)) % CYC;
+  return q < GREEN ? ['g', GREEN - q] : q < GREEN + 1.5 ? ['y', 0] : ['r', 0];
+};
+/** Cap a vehicle's speed for a signal `stop` metres before the zebra/junction centre; `front` = bumper's distance to it. */
+export const carSignalCap = (v, st, front, stop) =>
+  st !== 'g' && front > stop - 0.3 && !(st === 'y' && front < stop + 1.2) ? Math.min(v, Math.max(0, (front - stop) * 1.6)) : v;
+/** Mid-block zebras (no junction) where lab agents cross from the plaza: centre, and the axis a person walks along. */
+export const MID_ZEBRAS = [{ x: 12, z: 0, walk: 'x' }, { x: -12, z: 0, walk: 'x' }, { x: 0, z: 12, walk: 'z' }, { x: 0, z: -12, walk: 'z' }];
+export const MID_T = { G: 6, Y: 1.5, R: 0.5, W: 7, C: 1.5 }; // min car green, yellow, all-red, walk, clearance (cars still red)
+export const MID_NEXT = { G: 'Y', Y: 'R', R: 'W', W: 'C', C: 'G' };
+/** Push-button signal: cars keep green until someone waits (m.demand), then yellow → all-red → walk → clearance → green. */
+export const midStep = (m, dt) => {
+  m.t += dt;
+  if (m.st === 'G' ? m.demand && m.t >= MID_T.G : m.t >= MID_T[m.st]) { m.st = MID_NEXT[m.st]; m.t = 0; }
+  m.demand = false;
+};
+export const midCar = (m) => (m.st === 'G' ? 'g' : m.st === 'Y' ? 'y' : 'r');
+export const midPed = (m) => (m.st === 'W' ? ['g', MID_T.W - m.t] : ['r', 0]);
+export const ROAD_HW = 2.1, PED_R = 0.6, VALVE = 3;
+/** Seconds a person at `speed` needs to clear a whole carriageway (kerb to kerb, plus body). */
+export const crossNeed = (speed) => (2 * (ROAD_HW + PED_R)) / Math.max(0.3, speed) + 0.5;
+/** May a person START crossing on this pedestrian signal? Only on green with enough of it left (never asks for more than the phase gives). */
+export const pedMayStart = (st, left, need, walkMax) => st === 'g' && left >= Math.min(need, walkMax - 0.5);
+/** Which carriageway a body at (x,z) is on, among the roads crossed when walking along `walk` ('x' → the N–S roads x=R):
+ *  { walk, R: road centre line } or null. Walking beside a road along its kerb is not crossing it. */
+export const bandOf = (x, z, nodes, walk, pad = PED_R) => {
+  const c = walk === 'x' ? x : z;
+  for (const R of nodes) if (Math.abs(c - R) < ROAD_HW + pad) return { walk, R };
+  return null;
+};
+/**
+ * One walking step of a lab agent near the streets. Returns true if it may move to (x1,z1).
+ * - Off the road: free.  - Stepping onto a road: only on the pedestrian green with time left (signalled / push-button
+ *   zebra; unsignalled roads just need a clear lane); then the agent is committed (a.cross) and cars must yield to it.
+ * - Committed: only a car body physically in the way blocks it, and never for longer than VALVE seconds.
+ * Agents waiting on the kerb are not on the road, so cars never wait for them — nobody waits for each other.
+ * ctx: band(x,z), zebra(band,x,z) → {st,left,walkMax,request?}|null, clear(x,z) (no car in/near that spot), bodyOk(x0,z0,x1,z1).
+ */
+export function agentCrossStep(a, x0, z0, x1, z1, speed, dt, ctx) {
+  const dx = x1 - x0, dz = z1 - z0, l = Math.hypot(dx, dz) || 1;
+  if (a.cross) {
+    const w = a.cross.walk;
+    if (!ctx.band(x0, z0, w) && !ctx.band(x1, z1, w)) { a.cross = null; a.onRoad = false; a.blocked = 0; a.force = false; return true; }
+    a.onRoad = true;
+    if (a.force || ctx.bodyOk(x0, z0, x1, z1)) { a.blocked = 0; return true; }
+    if ((a.blocked = (a.blocked || 0) + dt) > VALVE) a.force = true; // valve: from now on the car holds back while the agent clears
+    return false;
+  }
+  const walk = Math.abs(dx) >= Math.abs(dz) ? 'x' : 'z';
+  const b0 = ctx.band(x0, z0, walk), b1 = ctx.band(x1, z1, walk);
+  if (b0) { a.cross = b0; a.onRoad = true; a.blocked = 0; a.wait = 0; return true; } // somehow already on the road: get off it
+  a.onRoad = false;
+  if (!b1) { a.wait = 0; return true; }
+  const zb = ctx.zebra(b1, x1, z1);
+  if (zb && zb.request) zb.request();
+  const green = !zb || pedMayStart(zb.st, zb.left, crossNeed(speed), zb.walkMax);
+  if (green && (ctx.clear(x0 + (dx / l) * 1.5, z0 + (dz / l) * 1.5) || a.wait > VALVE)) { a.cross = b1; a.onRoad = true; a.wait = 0; a.blocked = 0; return true; }
+  if (green) a.wait = (a.wait || 0) + dt; // time blocked while it was our turn (summed over cycles) → valve
+  return false;
+}
+// <<< crossing-logic
+
 export function buildWorld(scene, reduced, hourOverride) {
   const ups = [];
   const nightOnly = []; // materials that only glow after dark
@@ -188,7 +254,7 @@ export function buildWorld(scene, reduced, hourOverride) {
   const obstacles = [];                                 // things cars must not hit (walkers + agents, filled below / by main)
   const cars = [];
   /** How far (x,z), for a body of radius r, intrudes on a vehicle: its body (moving or parked) or the road just ahead of a moving one. 0 = free. */
-  const carIntrusion = (x, z, r) => {
+  const carIntrusion = (x, z, r, bodyOnly = false) => {
     let pen = 0;
     for (const c of cars) {
       const P = c.g.position, rx = x - P.x, rz = z - P.z;
@@ -196,7 +262,7 @@ export function buildWorld(scene, reduced, hourOverride) {
       const fx = Math.sin(c.g.rotation.y), fz = Math.cos(c.g.rotation.y), ahead = rx * fx + rz * fz, lat = Math.abs(rx * fz - rz * fx);
       const ex = c.len / 2 + r + 0.2 - Math.abs(ahead), ez = 0.55 + r + 0.2 - lat;
       if (ex > 0 && ez > 0) pen = Math.max(pen, 0.5 + Math.min(ex, ez));
-      else if (c.v >= 0.3 && ahead > 0 && ahead < c.len / 2 + r + 1.2 + c.v * 1.2 && lat < 0.55 + r + 0.3) pen = Math.max(pen, 0.01 + (c.len / 2 + r + 1.2 + c.v * 1.2 - ahead) * 0.05);
+      else if (!bodyOnly && c.v >= 0.3 && ahead > 0 && ahead < c.len / 2 + r + 1.2 + c.v * 1.2 && lat < 0.55 + r + 0.3) pen = Math.max(pen, 0.01 + (c.len / 2 + r + 1.2 + c.v * 1.2 - ahead) * 0.05);
     }
     return pen;
   };
@@ -204,14 +270,9 @@ export function buildWorld(scene, reduced, hourOverride) {
   const canStep = (x0, z0, x1, z1, r) => { const p1 = carIntrusion(x1, z1, r); return p1 === 0 || p1 <= carIntrusion(x0, z0, r) + 1e-6; };
 
   // ---------- traffic lights ----------
-  // cycle per junction: X green 7s → yellow 1.5s → all-red .5s → Z green 7s → yellow 1.5s → all-red .5s
-  const CYC = 18;
+  // cycle per junction: X green 7s → yellow 1.5s → all-red .5s → Z green 7s → yellow 1.5s → all-red .5s (see sigOf)
   const phase = (n, t) => (t + (((n / 4) | 0) + (n % 4)) % 2 * 9) % CYC;
-  const sig = (n, axis, t) => { // → [state 'g'|'y'|'r', seconds of green left]
-    if (!lit(n)) return ['g', 99];
-    const p = (phase(n, t) + (axis === 'z' ? 9 : 0)) % CYC;
-    return p < 7 ? ['g', 7 - p] : p < 8.5 ? ['y', 0] : ['r', 0];
-  };
+  const sig = (n, axis, t) => (lit(n) ? sigOf(phase(n, t), axis) : ['g', 99]); // → [state 'g'|'y'|'r', seconds of green left]
   const lampCol = { r: C('#ff3344'), y: C('#ffc23a'), g: C('#36ff8a') };
   const sigMats = {}; // per junction & axis: three bulbs
   const housing = std('#262b3a'), poleS = std('#3c4256');
@@ -240,6 +301,52 @@ export function buildWorld(scene, reduced, hourOverride) {
       for (const k of ['r', 'y', 'g']) m[k].color.copy(lampCol[k]).multiplyScalar(k === st ? 2.4 : 0.12);
     }
   });
+  // push-button signals at the mid-block zebras: a small post on each kerb, facing the traffic about to cross it
+  const mids = MID_ZEBRAS.map((z) => ({ ...z, st: 'G', t: 0, demand: false, mats: { r: new THREE.MeshBasicMaterial(), y: new THREE.MeshBasicMaterial(), g: new THREE.MeshBasicMaterial() } }));
+  const MSTOP = 3.4; // bumper stops this far from a mid-block zebra's centre line (stripes end at 2.6)
+  for (const m of mids) for (const s of [-1, 1]) {
+    // road along z (walk 'x'): posts at x = m.x ± 2.6, z = m.z ∓ 3.4 — i.e. on the right of each approaching lane
+    const g = new THREE.Group(); scene.add(g);
+    if (m.walk === 'x') g.position.set(m.x - s * 2.6, 0, m.z - s * MSTOP); else g.position.set(m.x + s * MSTOP, 0, m.z - s * 2.6);
+    g.add(cyl(0.06, 0.08, 2.6, poleS, 8, 0, 1.3, 0));
+    const head = new THREE.Group(); head.position.set(0, 2.35, 0); if (m.walk === 'z') head.rotation.y = Math.PI / 2; g.add(head);
+    head.add(box(0.26, 0.82, 0.18, housing, 0, 0, 0));
+    [['r', 0.26], ['y', 0], ['g', -0.26]].forEach(([k, y]) => { const b1 = new THREE.Mesh(bulbG, m.mats[k]); b1.position.set(0, y, 0); b1.scale.set(0.9, 0.9, 1.0); head.add(b1); });
+    g.traverse((o) => { if (o.isMesh && !Object.values(m.mats).includes(o.material)) o.castShadow = true; });
+  }
+  ups.push((t, dt) => {
+    for (const m of mids) {
+      midStep(m, dt);
+      const st = midCar(m);
+      for (const k of ['r', 'y', 'g']) m.mats[k].color.copy(lampCol[k]).multiplyScalar(k === st ? 2.4 : 0.12);
+    }
+  });
+  const midOnLane = {}; // car lane a→b (either way) → the mid-block zebra half-way along it
+  for (let a = 0; a < 16; a++) for (const b of nbr(a)) { const A = nPos(a), B = nPos(b); const m = mids.find((q) => Math.abs((A.x + B.x) / 2 - q.x) < 0.1 && Math.abs((A.z + B.z) / 2 - q.z) < 0.1); if (m) midOnLane[a * 16 + b] = m; }
+  let clockT = 0; ups.push((t) => (clockT = t)); // signal clock for agents' crossing checks
+  /** The zebra a person stepping onto road band `b` at (x,z) is using → its pedestrian signal, or null if unsignalled. */
+  const zebraAt = (b, x, z) => {
+    const along = b.walk === 'x' ? z : x, i = NODES.indexOf(b.R);
+    let j = 0; for (let k = 1; k < 4; k++) if (Math.abs(NODES[k] - along) < Math.abs(NODES[j] - along)) j = k;
+    if (Math.abs(NODES[j] - along) <= 6) { // a junction zebra: walk with the traffic flowing parallel to us
+      const n = b.walk === 'x' ? nIdx(i, j) : nIdx(j, i);
+      if (!lit(n)) return null;
+      const [st, left] = sig(n, b.walk, clockT);
+      return { st, left, walkMax: GREEN };
+    }
+    const m = mids.find((q) => q.walk === b.walk && (b.walk === 'x' ? q.x === b.R && Math.abs(q.z - z) < 5 : q.z === b.R && Math.abs(q.x - x) < 5));
+    if (!m) return null;
+    const [st, left] = midPed(m);
+    return { st, left, walkMax: MID_T.W, request: () => (m.demand = true) };
+  };
+  const crossCtx = {
+    band: (x, z, walk) => bandOf(x, z, NODES, walk),
+    zebra: zebraAt,
+    clear: (x, z) => carIntrusion(x, z, PED_R) === 0,
+    bodyOk: (x0, z0, x1, z1) => { const p1 = carIntrusion(x1, z1, PED_R, true); return p1 === 0 || p1 <= carIntrusion(x0, z0, PED_R, true) + 1e-6; },
+  };
+  /** Lab agents: may this creature take a step from (x0,z0) to (x1,z1)? Handles waiting at the kerb for the walk signal. */
+  const crossStep = (a, x0, z0, x1, z1, speed, dt) => agentCrossStep(a, x0, z0, x1, z1, speed, dt, crossCtx);
 
   // ---------- pedestrians: walk the sidewalks, cross only on zebras with a green light ----------
   const OFF = 2.8; // sidewalk lane (road edge 2.1, trees 3.9)
@@ -293,7 +400,8 @@ export function buildWorld(scene, reduced, hourOverride) {
       if (!w.waiting) {
         const nt = Math.min(1, w.t + (w.sp * (w.e && w.e.cross ? 1.35 : 1) * dt * k) / L);
         const x1 = A.x + dx * nt + (-dz / l) * w.j, z1 = A.z + dz * nt + (dx / l) * w.j;
-        if (canStep(w.pos.x, w.pos.z, x1, z1, 0.3)) w.t = nt; else held = true;
+        // valve: a walker blocked on the road for a few seconds keeps going — the car is already holding back for it
+        if (canStep(w.pos.x, w.pos.z, x1, z1, 0.3) || w.hold > VALVE) { w.t = nt; w.hold = 0; } else { held = true; w.hold = (w.hold || 0) + dt; }
       }
       pp.lerpVectors(A, B, w.t); pp.x += (-dz / l) * w.j; pp.z += (dx / l) * w.j;
       pp.y = w.waiting || held ? 0 : Math.abs(Math.sin(t * 8 * w.sp + w.ph)) * 0.05;
@@ -351,12 +459,14 @@ export function buildWorld(scene, reduced, hourOverride) {
       for (const o of lanes[c.b * 16 + c.nb] || []) { const gap = (1 - c.t) * L + o.t * 24 - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); } // queue into the next block too
       // 2) traffic light at the junction ahead
       const front = (1 - c.t) * L - c.len / 2;
-      const [st] = sig(c.b, fx !== 0 ? 'x' : 'z', t);
-      if (st !== 'g' && front > STOP - 0.3 && !(st === 'y' && front < STOP + 1.2)) v = Math.min(v, Math.max(0, (front - STOP) * 1.6));
+      v = carSignalCap(v, sig(c.b, fx !== 0 ? 'x' : 'z', t)[0], front, STOP);
+      const mz = midOnLane[c.a * 16 + c.b]; // push-button zebra half-way along this block
+      if (mz) v = carSignalCap(v, midCar(mz), L / 2 - c.t * L - c.len / 2, MSTOP);
       let yieldStop = false;
       // 3) never drive into a pedestrian or an agent — check along the lane and along the body's actual heading (mid-turn)
       const P = c.g.position, hx = Math.sin(c.g.rotation.y), hz = Math.cos(c.g.rotation.y);
       for (const ob of obstacles) {
+        if (ob.on && !ob.on()) continue; // e.g. an agent waiting on the kerb is not in the road
         const o = ob.pos, rx = o.x - P.x, rz = o.z - P.z;
         if (rx * rx + rz * rz > 100) continue;
         for (const [gx, gz] of [[fx, fz], [hx, hz]]) {
@@ -404,5 +514,5 @@ export function buildWorld(scene, reduced, hourOverride) {
   apply();
 
   ups.push(...buildParks(scene, trees, state, reduced).ups);
-  return { ups, state, sun, obstacles, cars, canStep };
+  return { ups, state, sun, obstacles, cars, canStep, crossStep };
 }

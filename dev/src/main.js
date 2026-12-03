@@ -126,7 +126,7 @@ function approach(r) {
   const perp = new THREE.Vector3(-w.z, 0, w.x).multiplyScalar(1.8);
   const S = new THREE.Vector3(r.def.gx * 12, 0, r.def.gz * 12);
   if (diag) { // plaza corner → near kerb → zebra over one road → zebra over the other → lab door
-    const sx = Math.sign(w.x), sz = Math.sign(w.z), n = 12 - 3.4, f = 12 + 3.4;
+    const sx = Math.sign(w.x), sz = Math.sign(w.z), n = 12 - 3.1, f = 12 + 3.1; // on the zebra's centre line, clear of cars at the stop line
     return { s: ringParam(R0), pts: [new THREE.Vector3(sx * n, 0, sz * n), new THREE.Vector3(sx * f, 0, sz * n), new THREE.Vector3(sx * f, 0, sz * f), doorOut(r), doorIn(r)] };
   }
   return { s: ringParam(R0), pts: [R0.clone().add(perp), S.clone().add(perp), doorOut(r), doorIn(r)] };
@@ -289,7 +289,7 @@ class Agent {
     this.minis = this.minis.filter((x) => !(x.leaving && x.k < 0.03));
   }
   update(t, dt) {
-    if (this.status !== this.applied) { this.applied = this.status; this.onStatus(this.status); }
+    if (this.status !== this.applied && !this.cross) { this.applied = this.status; this.onStatus(this.status); } // finish crossing the road first
     let anim = 'idle';
     if (this.mode === 'walk') {
       anim = 'walk';
@@ -302,7 +302,7 @@ class Agent {
         const [vx, vz] = d <= step ? [ux, uz] : this.steer(ux, uz, dt);
         this.vx = vx; this.vz = vz;
         const nx = d <= step ? tgt.x : this.pos.x + vx * step, nz = d <= step ? tgt.z : this.pos.z + vz * step;
-        if (!world.canStep(this.pos.x, this.pos.z, nx, nz, 1.0)) { anim = 'idle'; this.yawT = Math.atan2(dx, dz); this.stall = 0; this.best = Infinity; } // wait at the kerb (not stuck)
+        if (!world.crossStep(this, this.pos.x, this.pos.z, nx, nz, this.speed, dt)) { anim = 'idle'; this.yawT = Math.atan2(dx, dz); this.stall = 0; this.best = Infinity; } // wait at the kerb for the walk signal (not stuck)
         else if (d <= step) { this.pos.x = tgt.x; this.pos.z = tgt.z; this.path.shift(); this.best = Infinity; this.stall = 0; }
         else {
           this.pos.x = nx; this.pos.z = nz; this.yawT = Math.atan2(vx, vz);
@@ -334,7 +334,7 @@ class Agent {
 
 const agents = ROOMS.map((def, i) => { const c = createCreature(def); c.root.scale.setScalar(1.3); c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; }); return new Agent(c, rooms[i], i); });
 CROWD = agents;
-world.obstacles.push(...agents.map((a) => ({ pos: a.pos, r: 1.0 }))); // cars yield to agents
+world.obstacles.push(...agents.map((a) => ({ pos: a.pos, r: 1.0, on: () => !!a.onRoad }))); // cars yield to agents on the road (not to ones waiting on the kerb)
 
 // ------------------------------------------------------------------ name tags
 const tagLayer = $('#tags');
