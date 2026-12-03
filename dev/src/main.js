@@ -10,7 +10,7 @@ import { buildWorld } from './world.js';
 import { buildTwin } from './twin.js';
 import { buildPaths } from './sculptures.js';
 import { buildLabs, buildDesk } from './labs.js';
-import { createCreature, createNova } from './creatures.js';
+import { createCreature } from './creatures.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -136,7 +136,7 @@ const sprites = ['#ffc6ec', '#fff1a8'].map((c, i) => {
 });
 
 // ------------------------------------------------------------------ agents
-let CROWD = []; // every walking creature (agents + NOVA), filled once they exist
+let CROWD = []; // every walking creature, filled once they exist
 const AVOID_AHEAD = 3.4, AVOID_SIDE = 1.7, STALL_T = 1.2, SEP = 1.45;
 class Agent {
   constructor(c, room, idx) {
@@ -282,23 +282,13 @@ class Agent {
 }
 
 const agents = ROOMS.map((def, i) => { const c = createCreature(def); c.root.scale.setScalar(1.3); c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; }); return new Agent(c, rooms[i], i); });
-const nova = new Agent(createNova(), lobby, 7);
-CROWD = [...agents, nova];
-world.obstacles.push(...agents.map((a) => ({ pos: a.pos, r: 1.0 })), { pos: nova.pos, r: 0.9 }); // cars yield to agents
-nova.c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-nova.wander = function () {
-  const r = Math.random(); let target, troom = null, inter = [];
-  if (r < 0.5) { const def = ROOMS[(Math.random() * 7) | 0]; target = new THREE.Vector3(def.gx * RING, 0, def.gz * RING); }
-  else if (r < 0.8) target = ringPoint(rand(0, PER));
-  else { troom = lobby; target = toW(lobby, new THREE.Vector3(2.4, 0.2, 4.2)); inter = [target]; }
-  this.go(this.plan(target, troom, inter), 1.25, () => { this.mode = 'pause'; this.pause = rand(2.5, 6); this.yawT = Math.atan2(-this.pos.x, -this.pos.z); });
-};
+CROWD = agents;
+world.obstacles.push(...agents.map((a) => ({ pos: a.pos, r: 1.0 }))); // cars yield to agents
 
 // ------------------------------------------------------------------ name tags
 const tagLayer = $('#tags');
 const mkTag = (color) => { const el = document.createElement('div'); el.className = 'tag'; el.style.setProperty('--c', color); el.innerHTML = '<b></b><span></span>'; tagLayer.appendChild(el); return el; };
 agents.forEach((a) => (a.tag = mkTag(a.room.def.color)));
-nova.tag = mkTag('#5ff3ff'); nova.tag.classList.add('npc');
 
 function tagText(a) {
   const s = a.status; const proj = a.session ? a.session.project : '';
@@ -310,8 +300,8 @@ function updateTags() {
   const dist = camera.position.distanceTo(controls.target);
   const sc = Math.max(0.72, Math.min(1.15, 70 / dist));
   const placed = [];
-  const list = [...agents, nova].map((a) => {
-    tmpV.copy(a.pos); tmpV.y += a === nova ? 2.75 : 2.45; tmpV.project(camera);
+  const list = agents.map((a) => {
+    tmpV.copy(a.pos); tmpV.y += 2.45; tmpV.project(camera);
     return { a, x: ((tmpV.x + 1) / 2) * w, y: ((1 - tmpV.y) / 2) * h, vis: tmpV.z < 1 && Math.abs(tmpV.x) < 1.1 && Math.abs(tmpV.y) < 1.1 };
   }).sort((p, q) => q.y - p.y);
   const TW = 150 * sc, TH = 46 * sc;
@@ -333,8 +323,6 @@ function refreshTags() {
     a.tag.classList.toggle('working', a.status === 'working');
     a.tag.classList.toggle('offline', a.status === 'offline');
   });
-  nova.tag.querySelector('b').textContent = 'NOVA';
-  nova.tag.querySelector('span').textContent = '導覽機器人';
 }
 
 // ------------------------------------------------------------------ camera
@@ -463,9 +451,6 @@ function showRoomCard(r) {
     <div><dt>街口雕塑</dt><dd>${r.def.phen}</dd></div></dl>
     <div class="actions"><button type="button" data-act="agent:${i}">Find ${esc(settings.names[i])}</button></div>`, r.def.color, r);
 }
-function showNovaCard() {
-  openCard(`<p class="eyebrow">NPC · Guide bot</p><h2>NOVA</h2><p class="lede">The guide bot. Greets visitors at the Front Desk and patrols the plaza, checking every street sculpture.</p>`, '#5ff3ff', nova);
-}
 
 function refreshHUD() {
   $('#brand-name').textContent = settings.company;
@@ -480,7 +465,7 @@ function refreshHUD() {
   rooms.forEach((r, i) => r.sign.set(settings.rooms[i]));
   lobby.sign.set(settings.company);
   refreshTags();
-  if (cardFor) { if (cardFor === lobby || rooms.includes(cardFor)) showRoomCard(cardFor); else if (cardFor === nova) showNovaCard(); else showAgentCard(cardFor); }
+  if (cardFor) { if (cardFor === lobby || rooms.includes(cardFor)) showRoomCard(cardFor); else showAgentCard(cardFor); }
 }
 
 // clock
@@ -559,14 +544,13 @@ $('#btn-roster').addEventListener('click', (e) => { const p = $('#roster'); cons
 
 // ------------------------------------------------------------------ picking
 const ray = new THREE.Raycaster(); const ndc = new THREE.Vector2();
-const pickables = () => [...agents.map((a) => a.c.hit), nova.c.hit, ...allRooms.map((r) => r.floor)];
+const pickables = () => [...agents.map((a) => a.c.hit), ...allRooms.map((r) => r.floor)];
 function pick(cx, cy) {
   ndc.set((cx / innerWidth) * 2 - 1, -(cy / innerHeight) * 2 + 1); ray.setFromCamera(ndc, camera);
   const hits = ray.intersectObjects(pickables(), false);
-  const ch = hits.find((h) => agents.some((a) => a.c.hit === h.object) || h.object === nova.c.hit);
+  const ch = hits.find((h) => agents.some((a) => a.c.hit === h.object));
   const h = ch || hits[0]; if (!h) return null;
   const ag = agents.find((a) => a.c.hit === h.object); if (ag) return { agent: ag };
-  if (h.object === nova.c.hit) return { nova: true };
   const r = allRooms.find((x) => x.floor === h.object); return r ? { room: r } : null;
 }
 let down = null;
@@ -576,7 +560,6 @@ canvas.addEventListener('pointerup', (e) => {
   const p = pick(e.clientX, e.clientY);
   if (!p) return;
   if (p.agent) { viewAgent(p.agent); showAgentCard(p.agent); }
-  else if (p.nova) { viewAgent(nova); showNovaCard(); }
   else if (p.room) { viewRoom(p.room); showRoomCard(p.room); setActiveNav(p.room === lobby ? 1 : p.room.def.index + 2); }
 });
 let hoverT = 0;
@@ -653,7 +636,7 @@ function frame() {
   for (let left = raw - dt; left > 1e-4; left -= 0.05) {
     const s = Math.min(0.05, left); T += s;
     for (const u of world.ups) u(T, s);
-    agents.forEach((a) => a.update(T, s)); nova.update(T, s);
+    agents.forEach((a) => a.update(T, s));
   }
   T += dt;
   adaptQuality(raw);
@@ -661,9 +644,9 @@ function frame() {
   twin.update(T, dt);
   for (const u of paths.ups) u(T, dt);
   for (const r of allRooms) for (const u of r.ups) u(T, dt);
-  agents.forEach((a) => a.update(T, dt)); nova.update(T, dt);
+  agents.forEach((a) => a.update(T, dt));
   // soft separation so walkers never merge into one blob
-  const crowd = [...agents, nova];
+  const crowd = agents;
   for (let i = 0; i < crowd.length; i++) for (let j = i + 1; j < crowd.length; j++) {
     const A = crowd[i], B = crowd[j];
     if (A.atSeat || B.atSeat) continue;

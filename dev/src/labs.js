@@ -396,9 +396,7 @@ export function buildDesk(scene, company) {
     so.add(box(1.05, 0.14, 0.8, cm, -0.55, 0.48, 0.05), box(1.05, 0.14, 0.8, cm, 0.55, 0.48, 0.05));
     so.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   }
-  // NOVA charging pad + kiosk
-  const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.75, 0.08, 32), std('#ffffff')); pad.position.set(2.4, 0.24, 4.2); g.add(pad);
-  { const tr = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.03, 6, 32), neon('#5ff3ff', 2.6)); tr.rotation.x = Math.PI / 2; tr.position.set(2.4, 0.29, 4.2); g.add(tr); }
+  // info kiosk
   const kiosk = new THREE.Group(); kiosk.position.set(-2.6, 0.2, 4.3); g.add(kiosk);
   kiosk.add(cyl(0.3, 0.38, 1.0, std('#ffffff'), 20, 0, 0.5, 0));
   const kh = new THREE.Mesh(new THREE.OctahedronGeometry(0.28), wire('#5ff3ff', 1.6)); kh.position.y = 1.55; kiosk.add(kh);

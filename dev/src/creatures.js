@@ -144,30 +144,3 @@ function laptop(col) { const g = new THREE.Group(); g.add(box(0.42, 0.03, 0.3, s
 function wateringCan() { const g = new THREE.Group(); g.add(cyl(0.12, 0.14, 0.22, std('#3fa9ff'), 12, 0, 0, 0)); const sp = cyl(0.02, 0.03, 0.25, std('#3fa9ff'), 6, 0, 0.05, 0.15); sp.rotation.x = 1.0; g.add(sp); return g; }
 function umbrella(col) { const g = new THREE.Group(); g.add(cyl(0.015, 0.015, 0.9, std('#ffffff'), 6, 0, 0.45, 0)); const c = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2), std('#ffd23f', { side: THREE.DoubleSide })); c.position.y = 0.82; c.scale.y = 0.55; g.add(c); g.add(sphere(0.04, std('#ffffff'), 0, 1.13, 0, 6)); return g; }
 function flag(col) { const g = new THREE.Group(); g.add(cyl(0.015, 0.015, 0.9, std('#ffffff'), 6, 0, 0.45, 0)); const f = box(0.36, 0.24, 0.01, std(col), 0.18, 0.78, 0); g.add(f); g.userData.flag = f; return g; }
-
-/** NOVA — the wandering hologram guide bot (NPC). */
-export function createNova() {
-  const root = new THREE.Group();
-  const rig = new THREE.Group(); root.add(rig);
-  const shell = std(0xeef2ff, { metalness: 0.4, roughness: 0.25 });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.35, 8, 24), shell); body.position.y = 1.35; rig.add(body);
-  const visor = new THREE.Mesh(new THREE.SphereGeometry(0.4, 24, 12, -0.9, 1.8, 1.0, 0.9), std(0x070a14, { metalness: 0.9, roughness: 0.1 }));
-  visor.position.set(0, 1.45, 0.06); rig.add(visor);
-  const eyeM = neon('#5ff3ff', 3.4);
-  const eyes = [-1, 1].map((s) => { const e = box(0.08, 0.1, 0.02, eyeM, s * 0.12, 1.55, 0.44); rig.add(e); return e; });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.04, 8, 32), neon('#5ff3ff', 3)); ring.rotation.x = Math.PI / 2; ring.position.y = 0.72; rig.add(ring);
-  const ant = cyl(0.015, 0.015, 0.3, shell, 6, 0, 2.05, 0); rig.add(ant);
-  const tip = sphere(0.05, neon('#ff6fb5', 3), 0, 2.22, 0, 8); rig.add(tip);
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.05, 0.7, 20, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color('#5ff3ff').multiplyScalar(0.8), transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }));
-  beam.position.y = 0.35; rig.add(beam);
-  const hit = new THREE.Mesh(new THREE.SphereGeometry(0.9, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = 1.3; root.add(hit);
-  return {
-    root, hit,
-    animate(t, dt, mode, speed, reduced) {
-      rig.position.y = Math.sin(t * 2) * (reduced ? 0.03 : 0.12);
-      rig.rotation.z = mode === 'walk' ? Math.sin(t * 3) * 0.05 : 0;
-      eyes.forEach((e) => (e.scale.y = (t % 4) < 0.12 ? 0.15 : 1));
-      tip.visible = Math.sin(t * 4) > -0.3;
-    },
-  };
-}

@@ -36,7 +36,7 @@ export const ROOMS = [
 ROOMS.forEach((r, i) => { r.index = i; r.color = COLORS[i]; r.no = String(i + 1).padStart(3, '0'); });
 
 export const LOBBY = { key: 'lobby', type: 'DESK', room: 'Front Desk', gx: 0, gz: 1, color: '#eaf2ff', index: 7,
-  desc: 'The way in. Sofas, a round counter and NOVA the guide bot welcome every visitor.' };
+  desc: 'The way in. Sofas and a round counter welcome every visitor.' };
 
 export const LAYERS = [ // digital-twin layers, cycled in rainbow order
   { name: 'Heat', zh: '地表溫度' }, { name: 'Air', zh: '空氣品質' }, { name: 'Network', zh: '感測網路' },

@@ -259,7 +259,7 @@ export function buildWorld(scene, reduced, hourOverride) {
     if (jj >= 0 && jj < 4) cEdges[id].push({ to: cId(nIdx(i, jj), cx, -cz) });
   }
   const starts = cPos.map((_, id) => id).filter((id) => cEdges[id].length);
-  const NW = 60;
+  const NW = 36;
   const bodyG = new THREE.CapsuleGeometry(0.17, 0.42, 3, 8); bodyG.translate(0, 0.45, 0);
   const headG = new THREE.SphereGeometry(0.15, 8, 6); headG.translate(0, 0.95, 0);
   const bodies = new THREE.InstancedMesh(bodyG, std('#ffffff'), NW);

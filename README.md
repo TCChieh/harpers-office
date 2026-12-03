@@ -36,7 +36,6 @@ Restart Claude Code (or start a new session) so the hooks load, then run `/offic
   | 6 | indigo | SKY | Orbit | Sky Lab | Aurora |
   | 7 | violet | CROWD | Dash | Crowd Lab | Bird flock |
 
-- **NOVA**, a guide bot, roams as an NPC.
 - **HUD**: brand and settings (top-left), clock and connection status (top-right), roster (right), map legend with north arrow and the current twin layer (bottom-left), and lab navigation (bottom). Click a lab or a creature to fly the camera there and open its card.
 - **Settings**: rename the company, labs and partners. Saved only in your browser's localStorage.
 - **Accessible**: works at phone widths, full keyboard control (`1`–`7` labs, `8` Front Desk, `0`/`Esc` overview, arrow keys in the nav bar), and honours *Reduce motion*.
