@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { G } from './config.js';
 import { std, sphere, cyl, box, particles, rand } from './util.js';
+import { inFunpark } from './funpark.js';
 
 const C = (h) => new THREE.Color(h);
 
@@ -98,18 +99,18 @@ export function buildParks(scene, avoid, state, reduced) {
   while (trees.length < 440 && tries++ < 8000) {
     const a = rand(0, Math.PI * 2), r = IN + Math.pow(Math.random(), 0.7) * (OUT + 8 - IN);
     const x = Math.sin(a) * r, z = Math.cos(a) * r;
-    if (Math.max(Math.abs(x), Math.abs(z)) < 46.5 || onPath(x, z) || onPond(x, z) || onRoad(x, z)) continue;
+    if (Math.max(Math.abs(x), Math.abs(z)) < 46.5 || onPath(x, z) || onPond(x, z) || onRoad(x, z) || inFunpark(x, z)) continue;
     if (Math.sin(a * 7) + Math.cos(r * 0.35) > 1.1) continue; // meadow clearings
     if (!clear(x, z, 2.1)) continue;
     const near = Math.abs(a - Math.PI * 0.25) < 0.5 || Math.abs(a - Math.PI * 1.2) < 0.4; // two cherry groves
     const kind = near && Math.random() < 0.8 ? 'blossom' : r > 66 && Math.random() < 0.45 ? 'pine' : 'round';
     trees.push({ x, z, s: rand(0.8, 1.35) * (kind === 'pine' ? 1.15 : 1), kind });
-    if (Math.random() < 0.4) bushes.push({ x: x + rand(-1.6, 1.6), z: z + rand(-1.6, 1.6), s: rand(0.5, 0.85), col: BUSH[(Math.random() * 4) | 0] });
+    if (Math.random() < 0.4 && !inFunpark(x, z, 1.6)) bushes.push({ x: x + rand(-1.6, 1.6), z: z + rand(-1.6, 1.6), s: rand(0.5, 0.85), col: BUSH[(Math.random() * 4) | 0] });
   }
   // flower meadows beside the path
   for (let i = 0; i < 900; i++) {
     const a = rand(0, Math.PI * 2), r = pathR(a) + (Math.random() < 0.5 ? -1 : 1) * rand(1.5, 4.5), x = Math.sin(a) * r, z = Math.cos(a) * r;
-    if (Math.max(Math.abs(x), Math.abs(z)) < 45.5 || onPond(x, z, 0.5) || onRoad(x, z) || Math.sin(a * 11) < 0.2) continue;
+    if (Math.max(Math.abs(x), Math.abs(z)) < 45.5 || onPond(x, z, 0.5) || onRoad(x, z) || inFunpark(x, z) || Math.sin(a * 11) < 0.2) continue;
     flowers.push({ x, z, col: FLOWER[((a * 9) | 0) % FLOWER.length] });
   }
 
