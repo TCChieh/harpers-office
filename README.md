@@ -13,7 +13,7 @@ A 3D city-lab for [Claude Code](https://claude.com/claude-code), themed around G
 
 ```bash
 # inside Claude Code
-/plugin marketplace add <your-github-user>/harpers-office
+/plugin marketplace add TCChieh/harpers-office
 /plugin install harpers-office@harpers-office
 ```
 
