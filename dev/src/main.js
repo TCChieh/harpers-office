@@ -343,7 +343,7 @@ agents.forEach((a) => (a.tag = mkTag(a.room.def.color)));
 
 function tagText(a) {
   const s = a.status; const proj = a.session ? a.session.project : '';
-  return s === 'offline' ? '待命中' : `${STATUS_TEXT[s]}${proj ? ' · ' + proj : ''}`;
+  return s === 'offline' ? '待命中' : `${a.subBusy ? '小幫手工作中' : STATUS_TEXT[s]}${proj ? ' · ' + proj : ''}`;
 }
 const tmpV = new THREE.Vector3();
 function updateTags() {
@@ -514,7 +514,7 @@ function refreshHUD() {
     const li = rosterRows[i];
     li.querySelector('b').textContent = settings.names[i];
     li.querySelector('small').innerHTML = esc(a.session ? a.session.project : settings.rooms[i]) + (a.subs.length ? `<em>+${a.subs.length} 小幫手</em>` : '');
-    const st = li.querySelector('.st'); st.className = `st s-${a.status}`; st.textContent = a.status === 'offline' ? '待命' : STATUS_TEXT[a.status];
+    const st = li.querySelector('.st'); st.className = `st s-${a.status}`; st.textContent = a.status === 'offline' ? '待命' : a.subBusy ? '小幫手' : STATUS_TEXT[a.status];
   });
   rooms.forEach((r, i) => r.sign.set(settings.rooms[i]));
   lobby.sign.set(settings.company);
@@ -542,6 +542,9 @@ function applyRoster(r, mode) {
     const s = byLab[i] || null; a.session = s;
     a.status = s && ['working', 'waiting', 'idle'].includes(s.status) ? s.status : (s ? 'idle' : 'offline');
     a.setSubs(s && Array.isArray(s.subs) ? s.subs : []);
+    // background subagents still busy → the manager stays at the desk with them
+    a.subBusy = a.status === 'idle' && a.subs.some((m) => m.status !== 'idle');
+    if (a.subBusy) a.status = 'working';
   });
   const extra = Math.max(0, ss.length - 7);
   const waiting = agents.filter((a) => a.status === 'waiting').length;

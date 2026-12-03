@@ -22,18 +22,21 @@ export function timeOfDay(override) {
 }
 
 // >>> crossing-logic — pure helpers (no THREE), shared by cars, walkers and lab agents; tested headlessly
-/** Junction cycle: X green 7s → yellow 1.5s → all-red .5s → Z green 7s → yellow 1.5s → all-red .5s. `axis` = direction of travel. */
-export const CYC = 18, GREEN = 7;
+/** Junction cycle: X green 12s → yellow 3s → all-red 2s → Z green 12s → yellow 3s → all-red 2s. `axis` = direction of travel.
+ *  (Long amber + all-red so a car that commits on amber, or a slow bus, has cleared the box before cross traffic moves.) */
+export const GREEN = 12, AMBER = 3, ALLRED = 2, HALF = GREEN + AMBER + ALLRED, CYC = HALF * 2;
 export const sigOf = (p, axis) => { // p = junction phase in [0, CYC) → [state 'g'|'y'|'r', seconds of green left]
-  const q = (p + (axis === 'z' ? 9 : 0)) % CYC;
-  return q < GREEN ? ['g', GREEN - q] : q < GREEN + 1.5 ? ['y', 0] : ['r', 0];
+  const q = (p + (axis === 'z' ? HALF : 0)) % CYC;
+  return q < GREEN ? ['g', GREEN - q] : q < GREEN + AMBER ? ['y', 0] : ['r', 0];
 };
+/** Amber dilemma: can a car at speed v still stop comfortably `d` metres before its stop line? If not, it should go. */
+export const cantStop = (v, d) => d < (v * v) / 8 + 0.6;
 /** Cap a vehicle's speed for a signal `stop` metres before the zebra/junction centre; `front` = bumper's distance to it. */
 export const carSignalCap = (v, st, front, stop) =>
   st !== 'g' && front > stop - 0.3 && !(st === 'y' && front < stop + 1.2) ? Math.min(v, Math.max(0, (front - stop) * 1.6)) : v;
 /** Mid-block zebras (no junction) where lab agents cross from the plaza: centre, and the axis a person walks along. */
 export const MID_ZEBRAS = [{ x: 12, z: 0, walk: 'x' }, { x: -12, z: 0, walk: 'x' }, { x: 0, z: 12, walk: 'z' }, { x: 0, z: -12, walk: 'z' }];
-export const MID_T = { G: 6, Y: 1.5, R: 0.5, W: 7, C: 1.5 }; // min car green, yellow, all-red, walk, clearance (cars still red)
+export const MID_T = { G: 8, Y: 3, R: 1.5, W: 7, C: 1.5 }; // min car green, yellow, all-red, walk, clearance (cars still red)
 export const MID_NEXT = { G: 'Y', Y: 'R', R: 'W', W: 'C', C: 'G' };
 /** Push-button signal: cars keep green until someone waits (m.demand), then yellow → all-red → walk → clearance → green. */
 export const midStep = (m, dt) => {
@@ -272,7 +275,7 @@ export function buildWorld(scene, reduced, hourOverride) {
 
   // ---------- traffic lights ----------
   // cycle per junction: X green 7s → yellow 1.5s → all-red .5s → Z green 7s → yellow 1.5s → all-red .5s (see sigOf)
-  const phase = (n, t) => (t + (((n / 4) | 0) + (n % 4)) % 2 * 9) % CYC;
+  const phase = (n, t) => (t + (((n / 4) | 0) + (n % 4)) % 2 * HALF) % CYC;
   const sig = (n, axis, t) => (lit(n) ? sigOf(phase(n, t), axis) : ['g', 99]); // → [state 'g'|'y'|'r', seconds of green left]
   const lampCol = { r: C('#ff3344'), y: C('#ffc23a'), g: C('#36ff8a') };
   const sigMats = {}; // per junction & axis: three bulbs
@@ -447,10 +450,23 @@ export function buildWorld(scene, reduced, hourOverride) {
   } });
   const ca = new THREE.Vector3(), cb = new THREE.Vector3(), tgt = new THREE.Vector3();
   const STOP = 4.1; // front bumper stops this far from the junction centre (zebra ends at 3.6)
+  const boxX = new Array(16).fill(false), boxZ = new Array(16).fill(false), boxL = new Array(16).fill(false), NPOS = [...Array(16).keys()].map((n) => nPos(n));
+  /** Does a → b → nb turn left (across the oncoming lane)? Cars drive on the right. */
+  const isLeft = (a, b, nb) => { const A = NPOS[a], B = NPOS[b], N = NPOS[nb]; return (N.x - B.x) * (B.z - A.z) - (N.z - B.z) * (B.x - A.x) > 0.5; };
   ups.push((t, dt) => {
     const k = reduced ? 0.3 : 1;
     const lanes = {};
     cars.forEach((c) => (lanes[c.a * 16 + c.b] ||= []).push(c));
+    // which junction boxes hold a car right now, and moving along which axis
+    for (let n = 0; n < 16; n++) { boxX[n] = false; boxZ[n] = false; boxL[n] = false; }
+    cars.forEach((c) => { const P = c.g.position, ax = Math.abs(Math.sin(c.g.rotation.y)) > 0.7;
+      for (const n of [c.a, c.b]) { const N = NPOS[n]; if (Math.abs(P.x - N.x) < 3.9 + c.len * 0.3 && Math.abs(P.z - N.z) < 3.9 + c.len * 0.3) {
+        if (ax) boxX[n] = true; else boxZ[n] = true;
+        // a car turning left here sweeps across the oncoming lanes: keep the box closed to everyone else until it is out
+        if (n === c.a && c.prev != null && isLeft(c.prev, c.a, c.b)) boxL[n] = c;
+      } }
+      if (c.go === c.b && isLeft(c.a, c.b, c.nb) && (1 - c.t) * 24 - c.len / 2 < STOP + 2) boxL[c.b] = c; // a committed left turn at the line reserves the box
+    });
     cars.forEach((c) => {
       ca.copy(nPos(c.a)); cb.copy(nPos(c.b)); const L = ca.distanceTo(cb);
       const dx = cb.x - ca.x, dz = cb.z - ca.z, l = Math.hypot(dx, dz), fx = dx / l, fz = dz / l;
@@ -458,11 +474,35 @@ export function buildWorld(scene, reduced, hourOverride) {
       // 1) keep a gap behind whoever is ahead on the same lane
       for (const o of lanes[c.a * 16 + c.b]) if (o !== c && o.t > c.t) { const gap = (o.t - c.t) * L - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); }
       for (const o of lanes[c.b * 16 + c.nb] || []) { const gap = (1 - c.t) * L + o.t * 24 - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); } // queue into the next block too
-      // 2) traffic light at the junction ahead
-      const front = (1 - c.t) * L - c.len / 2;
-      v = carSignalCap(v, sig(c.b, fx !== 0 ? 'x' : 'z', t)[0], front, STOP);
-      const mz = midOnLane[c.a * 16 + c.b]; // push-button zebra half-way along this block
-      if (mz) v = carSignalCap(v, midCar(mz), L / 2 - c.t * L - c.len / 2, MSTOP);
+      // 2) traffic light at the junction ahead. A car is "committed" (c.go === c.b) once it may enter: on green with room
+      //    on the far side and no cross traffic in the box, or on amber when it is too close/fast to stop. Committed cars
+      //    always clear the junction; everyone else stops at the line, so nobody ends up parked on a zebra or in the box.
+      const front = (1 - c.t) * L - c.len / 2, axis = fx !== 0 ? 'x' : 'z';
+      const st = lit(c.b) ? sig(c.b, axis, t)[0] : 'g';
+      if (front < STOP + 6) {
+        let exitGap = 99; for (const o of lanes[c.b * 16 + c.nb] || []) exitGap = Math.min(exitGap, o.t * 24 - o.len / 2);
+        for (const o of cars) if (o !== c && o.b === c.b && o.go === c.b && o.nb === c.nb && (1 - o.t) * 24 < (1 - c.t) * L) exitGap -= o.len + 1.5; // space already promised to cars entering ahead of us
+        const crossBusy = axis === 'x' ? boxZ[c.b] : boxX[c.b];
+        // left turn across the oncoming lane: wait for a gap in oncoming traffic (permissive left)
+        const B = NPOS[c.b], N2 = NPOS[c.nb], ox = B.x + (B.x - ca.x), oz = B.z + (B.z - ca.z);
+        const left = isLeft(c.a, c.b, c.nb);
+        let oncoming = false;
+        if (left) { const on = NPOS.findIndex((P) => Math.abs(P.x - ox) < 0.1 && Math.abs(P.z - oz) < 0.1);
+          if (on >= 0) for (const o of lanes[on * 16 + c.b] || []) { const of = (1 - o.t) * 24 - o.len / 2; if (of < 9 + o.v * 1.5 && (o.v > 0.4 || o.go === c.b)) oncoming = true; } }
+        const exitOk = exitGap > 4.1 + c.len + 1.5, roomy = exitOk && !crossBusy && !oncoming && (!boxL[c.b] || boxL[c.b] === c);
+        if (c.go !== c.b && ((st === 'g' && roomy) || (st === 'y' && exitOk && front > STOP - 0.3 && cantStop(c.v, front - STOP)) || front < STOP - 0.3)) c.go = c.b;
+        // still before the line and it stopped being safe to enter: no room on the far side → always stop (never park in the box);
+        // light changed / oncoming car → stop unless too close to stop comfortably
+        else if (c.go === c.b && front > STOP - 0.3 && (!exitOk || (!cantStop(c.v, front - STOP) && (st !== 'g' || !roomy)))) c.go = -1;
+      }
+      if (c.go !== c.b) v = carSignalCap(v, 'r', front, STOP);
+      const key = c.a * 16 + c.b, mz = midOnLane[key]; // push-button zebra half-way along this block
+      if (mz) {
+        const fm = L / 2 - c.t * L - c.len / 2, ms = midCar(mz);
+        if (c.goM === key && ms !== 'g' && fm > MSTOP - 0.3 && c.v < 0.5) c.goM = -1;
+        if (c.goM !== key && ((ms === 'g' && fm < MSTOP + 6) || (ms === 'y' && fm > MSTOP - 0.3 && cantStop(c.v, fm - MSTOP)) || fm < MSTOP - 0.3)) c.goM = key;
+        if (c.goM !== key) v = carSignalCap(v, 'r', fm, MSTOP);
+      }
       let yieldStop = false;
       // 3) never drive into a pedestrian or an agent — check along the lane and along the body's actual heading (mid-turn)
       const P = c.g.position, hx = Math.sin(c.g.rotation.y), hz = Math.cos(c.g.rotation.y);
@@ -478,7 +518,7 @@ export function buildWorld(scene, reduced, hourOverride) {
       }
       if (yieldStop && v < c.v) c.v = v; else c.v += (v - c.v) * Math.min(1, dt * (v < c.v ? 6 : 2)); // brake hard for people
       c.t += (c.v * dt * k) / L;
-      if (c.t >= 1) { c.a = c.b; c.b = c.nb; const ns = nbr(c.b).filter((n) => n !== c.a); c.nb = ns[(Math.random() * ns.length) | 0]; c.t = 0; ca.copy(nPos(c.a)); cb.copy(nPos(c.b)); }
+      if (c.t >= 1) { c.prev = c.a; c.a = c.b; c.b = c.nb; const ns = nbr(c.b).filter((n) => n !== c.a); c.nb = ns[(Math.random() * ns.length) | 0]; c.t = 0; c.go = -1; c.goM = -1; ca.copy(nPos(c.a)); cb.copy(nPos(c.b)); }
       const ex = cb.x - ca.x, ez = cb.z - ca.z, el = Math.hypot(ex, ez);
       tgt.lerpVectors(ca, cb, c.t); tgt.x += (-ez / el) * 1.05; tgt.z += (ex / el) * 1.05; // drive on the right
       if (c.init) { c.g.position.copy(tgt); c.g.rotation.y = Math.atan2(ex, ez); c.init = false; }
