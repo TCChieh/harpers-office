@@ -5,7 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ROOMS, LOBBY, COLORS, LAYERS, G, ROOM, RING, DEFAULT_COMPANY, STATUS_TEXT, LAB_KW } from './config.js';
-import { setNeon, rand, angDiff, easeInOut, sphere, std, box } from './util.js';
+import { setNeon, rand, angDiff, easeInOut, sphere, std, box, particles } from './util.js';
 import { buildWorld } from './world.js';
 import { buildTwin } from './twin.js';
 import { buildPaths } from './sculptures.js';
@@ -145,6 +145,42 @@ const sprites = ['#ffc6ec', '#fff1a8'].map((c, i) => {
   return { g, ph: i * Math.PI };
 });
 
+// ------------------------------------------------------------------ subagent goodbye effects
+let _doneTex;
+/** "✓" bubble shown over a subagent that just finished. */
+function doneBadge() {
+  if (!_doneTex) {
+    const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.beginPath(); x.arc(64, 60, 52, 0, Math.PI * 2); x.fill();
+    x.beginPath(); x.moveTo(48, 104); x.lineTo(64, 124); x.lineTo(80, 104); x.fill();
+    x.strokeStyle = '#2fbf6a'; x.lineWidth = 14; x.lineCap = 'round'; x.lineJoin = 'round';
+    x.beginPath(); x.moveTo(38, 62); x.lineTo(57, 81); x.lineTo(91, 41); x.stroke();
+    _doneTex = new THREE.CanvasTexture(c); _doneTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: _doneTex, transparent: true, opacity: 0, depthWrite: false }));
+  s.scale.setScalar(1.1); s.position.y = 2.5; return s;
+}
+const PUFF_N = 120, puffP = particles(PUFF_N, '#ffffff', 0.16); scene.add(puffP.pts);
+const puffs = []; let puffNext = 0;
+/** A little sparkle burst where a subagent disappears. */
+function puff(p) {
+  for (let i = 0; i < 20; i++) {
+    const a = Math.random() * Math.PI * 2, u = Math.random();
+    puffs[puffNext] = { x: p.x, y: p.y + 0.5, z: p.z, vx: Math.cos(a) * (0.8 + u), vy: 1.2 + Math.random() * 1.6, vz: Math.sin(a) * (0.8 + u), life: 0 };
+    puffNext = (puffNext + 1) % PUFF_N;
+  }
+}
+function updatePuffs(dt) {
+  for (let i = 0; i < PUFF_N; i++) {
+    const q = puffs[i];
+    if (!q || q.life > 1) { puffP.al[i] = 0; continue; }
+    q.life += dt * 1.4; q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt; q.vy -= dt * 2.5;
+    const k = i * 3; puffP.pos[k] = q.x; puffP.pos[k + 1] = q.y; puffP.pos[k + 2] = q.z;
+    puffP.sz[i] = 1 - q.life * 0.6; puffP.al[i] = (1 - q.life) * 1.2;
+  }
+  puffP.commit();
+}
+
 // ------------------------------------------------------------------ agents
 let CROWD = []; // every walking creature, filled once they exist
 const AVOID_AHEAD = 3.4, AVOID_SIDE = 1.7, STALL_T = 1.2, SEP = 1.45;
@@ -210,6 +246,11 @@ class Agent {
   /** Called when a waypoint stops getting closer: skip it if we are nearly there (someone is standing on it), otherwise step aside and retry. */
   unstick(d, ux, uz) {
     this.stall = 0; this.best = Infinity;
+    // someone walking toward us: the lower-numbered creature stands aside for a moment and the other passes on its right
+    // (side-stepping both ways at once is what made two creatures circle each other on a crosswalk)
+    const other = CROWD.find((o) => o !== this && !o.atSeat && o.mode === 'walk' && Math.hypot(o.pos.x - this.pos.x, o.pos.z - this.pos.z) < 2.4 && (o.pos.x - this.pos.x) * ux + (o.pos.z - this.pos.z) * uz > 0);
+    if (other) { if (this.idx < other.idx && !(other.yieldT > 0)) this.yieldT = 0.9; return; }
+    if (this.cross) return; // never wander off a crosswalk; just keep going
     if (d < 2.5 && (this.path.length > 1 || !this.toSeat)) { this.path.shift(); return; } // (arriving at a seat snaps onto it, so never skip that one)
     const s = this.uSide = this.uSide === 1 ? -1 : 1; // right first, then left on the next try
     this.path.unshift(new THREE.Vector3(this.pos.x + uz * s * 1.6 + ux * 0.6, this.path[0].y, this.pos.z - ux * s * 1.6 + uz * 0.6));
@@ -252,7 +293,7 @@ class Agent {
     this.subs = list.slice(0, 6);
     if (!this.minis) this.minis = [];
     const want = new Set(this.subs.map((m) => m.id));
-    this.minis.forEach((m) => { if (!want.has(m.id)) m.leaving = true; });
+    this.minis.forEach((m) => { if (!want.has(m.id) && !m.leaving) { m.leaving = true; m.lt = 0; m.done = doneBadge(); m.c.root.add(m.done); m.exit = null; } });
     this.subs.forEach((s, k) => {
       if (this.minis.some((m) => m.id === s.id && !m.leaving)) return;
       const c = createCreature(this.room.def); c.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
@@ -265,8 +306,9 @@ class Agent {
     const alive = this.minis.filter((m) => !m.leaving);
     alive.forEach((m, i) => (m.slot = i));
     for (const m of this.minis) {
-      // pop in / shrink away
-      m.k += ((m.leaving ? 0 : 1) - m.k) * Math.min(1, dt * (m.leaving ? 6 : 4));
+      if (m.leaving) { this.miniLeave(m, t, dt); continue; }
+      // pop in
+      m.k += (1 - m.k) * Math.min(1, dt * 4);
       // stand in a little arc behind the parent, hopping along when it walks
       const n = Math.max(1, alive.length), a = this.yaw + Math.PI + (m.slot - (n - 1) / 2) * 0.75;
       const r = this.atSeat ? 1.35 : 1.25;
@@ -282,11 +324,41 @@ class Agent {
       m.c.root.scale.setScalar(Math.max(0.01, m.k * 0.6));
       m.c.animate(t + m.ph, dt, moving ? 'walk' : 'idle', 2.2, reduced);
     }
-    for (const m of this.minis.filter((x) => x.leaving && x.k < 0.03)) {
+    for (const m of this.minis.filter((x) => x.gone)) {
       scene.remove(m.c.root);
       m.c.root.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); [].concat(o.material).forEach((mm) => mm.dispose()); } });
     }
-    this.minis = this.minis.filter((x) => !(x.leaving && x.k < 0.03));
+    this.minis = this.minis.filter((x) => !x.gone);
+  }
+  /** A finished subagent clocks off: waves with a ✓ bubble, walks out of the door, then vanishes in a little sparkle. */
+  miniLeave(m, t, dt) {
+    m.lt += dt;
+    const root = m.c.root;
+    let anim = 'idle', sp = 0;
+    if (m.lt < 1.4) { // wave goodbye to the manager
+      anim = 'wait';
+      m.yaw += angDiff(m.yaw, Math.atan2(this.pos.x - m.pos.x, this.pos.z - m.pos.z)) * Math.min(1, dt * 8);
+      m.done.position.y = 2.5 + Math.sin(m.lt * 4) * 0.08; m.done.material.opacity = Math.min(1, m.lt * 4);
+    } else if (m.lt < 4.6) { // walk out: through the lab door if inside, otherwise away from the manager
+      if (!m.exit) {
+        const r = roomOf(m.pos);
+        if (r) m.exit = doorOut(r).addScaledVector(inward(r), 2.5);
+        else { const ax = m.pos.x - this.pos.x, az = m.pos.z - this.pos.z, l = Math.hypot(ax, az) || 1; m.exit = new THREE.Vector3(m.pos.x + (ax / l) * 6, 0, m.pos.z + (az / l) * 6); }
+      }
+      const dx = m.exit.x - m.pos.x, dz = m.exit.z - m.pos.z, d = Math.hypot(dx, dz);
+      if (d > 0.1) { sp = 2.4; const st = Math.min(d, sp * dt); m.pos.x += (dx / d) * st; m.pos.z += (dz / d) * st; anim = 'walk';
+        m.yaw += angDiff(m.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 8); }
+      m.done.material.opacity = Math.max(0, 1 - (m.lt - 1.4) * 1.5);
+      if (m.lt > 4.2 || d <= 0.1) m.lt = Math.max(m.lt, 4.6);
+    } else { // poof
+      if (!m.puffed) { m.puffed = true; puff(m.pos, this.room.def.color); }
+      m.k -= dt * 5;
+      if (m.k <= 0.02) { m.gone = true; return; }
+    }
+    m.pos.y += ((roomOf(m.pos) ? 0.2 : 0) - m.pos.y) * Math.min(1, dt * 10);
+    root.position.copy(m.pos); root.rotation.y = m.yaw;
+    root.scale.setScalar(Math.max(0.01, m.k * 0.6));
+    m.c.animate(t + m.ph, dt, anim, sp || 1, reduced);
   }
   update(t, dt) {
     if (this.status !== this.applied && !this.cross) { this.applied = this.status; this.onStatus(this.status); } // finish crossing the road first
@@ -294,7 +366,8 @@ class Agent {
     if (this.mode === 'walk') {
       anim = 'walk';
       const tgt = this.path[0];
-      if (!tgt) { const f = this.arrive; this.arrive = null; this.mode = 'pause'; this.pause = 2; f && f(); }
+      if (this.yieldT > 0) { this.yieldT -= dt; anim = 'idle'; this.stall = 0; this.best = Infinity; } // standing aside for a moment
+      else if (!tgt) { const f = this.arrive; this.arrive = null; this.mode = 'pause'; this.pause = 2; f && f(); }
       else {
         const dx = tgt.x - this.pos.x, dz = tgt.z - this.pos.z, d = Math.hypot(dx, dz);
         const step = this.speed * dt;
@@ -755,6 +828,7 @@ function frame() {
   }
   agents.forEach((a) => a.update(T, dt));
   agents.forEach((a) => a.updateMinis(T, dt));
+  updatePuffs(dt);
   // soft separation so walkers never merge into one blob
   const crowd = agents;
   for (let i = 0; i < crowd.length; i++) for (let j = i + 1; j < crowd.length; j++) {
