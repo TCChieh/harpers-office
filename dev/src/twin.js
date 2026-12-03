@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { COLORS, LAYERS, RING } from './config.js';
-import { neon, std, cyl, box, sphere, particles, rand } from './util.js';
+import { neon, std, cyl, box, sphere, particles, rand, textSign } from './util.js';
 
 const RAIN = COLORS.map((c) => new THREE.Color(c));
+const EMB_Y = 9.6;
 
 /** Centre plaza: a 3D "digital twin" of the city on a map table, cycling GIS layers in rainbow order. */
 export function buildTwin(scene, reduced) {
@@ -42,30 +43,94 @@ export function buildTwin(scene, reduced) {
         gl_FragColor = vec4(clamp(col, 0., 4.), 1.); }` }));
   mapTop.rotation.x = -Math.PI / 2; mapTop.position.y = TOP + 0.01; g.add(mapTop);
 
-  // mini city: blocks of tiny buildings
-  const N = 13, cell = (R * 1.32) / N;
+  // ---- holographic skyline: a Xinyi-style district rising toward Taipei 101 in the middle
+  const N = 15, cell = (R * 1.36) / N;
   const cells = [];
   for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-    const x = (i - (N - 1) / 2) * cell, z = (j - (N - 1) / 2) * cell;
-    if (Math.hypot(x, z) > R - 0.35) continue;
-    if (i % 4 === 2 || j % 4 === 2) continue; // mini streets
-    cells.push({ x, z, h: 0.1 + Math.pow(Math.random(), 2.4) * 0.75 * (1 - Math.hypot(x, z) / R * 0.6) });
+    const x = (i - (N - 1) / 2) * cell, z = (j - (N - 1) / 2) * cell, r = Math.hypot(x, z);
+    if (r > R - 0.4 || r < 1.0) continue;
+    if (i % 4 === 3 || j % 4 === 3) continue; // mini streets
+    const core = Math.max(0, 1 - r / 2.8);       // the CBD hugs the tower
+    const h = 0.12 + Math.pow(Math.random(), 2.2) * 1.1 * (1 - (r / R) * 0.65) + core * core * rand(0.6, 1.5);
+    cells.push({ x, z, r, h, w: rand(0.62, 0.86) });
   }
-  const bg = new THREE.BoxGeometry(cell * 0.78, 1, cell * 0.78); bg.translate(0, 0.5, 0);
-  const holoMat = new THREE.ShaderMaterial({
-    vertexShader: `varying vec2 vUv; varying float vH; varying vec3 vCol; varying vec3 vN;
-      void main(){ vUv = uv; vH = position.y; vCol = instanceColor; vN = normal;
-        gl_Position = projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.); }`,
-    fragmentShader: `varying vec2 vUv; varying float vH; varying vec3 vCol; varying vec3 vN;
-      void main(){ float e = min(min(vUv.x, 1.-vUv.x), min(vUv.y, 1.-vUv.y));
-        float edge = 1. - smoothstep(.0, .07, e);
-        float top = step(.5, vN.y), side = .75 + .25*abs(vN.z);
-        vec3 body = mix(vec3(.03,.05,.12), vCol*.5, .15 + .65*vH) * side;
-        gl_FragColor = vec4(body + vCol*(edge*1.3 + top*.55), 1.); }` });
-  const minis = new THREE.InstancedMesh(bg, holoMat, cells.length);
+  const bg = new THREE.BoxGeometry(cell, 1, cell); bg.translate(0, 0.5, 0);
+  const holoU = { uTime: { value: 0 }, uScan: { value: -9 }, uColor: { value: new THREE.Color('#7fa0ff') } };
+  const minis = new THREE.InstancedMesh(bg, holoMaterial(holoU, true), cells.length);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3();
-  cells.forEach((c, i) => { m4.compose(v.set(c.x, TOP + 0.02, c.z), q, s.set(1, c.h, 1)); minis.setMatrixAt(i, m4); minis.setColorAt(i, new THREE.Color('#6f8cff')); });
+  cells.forEach((c, i) => { m4.compose(v.set(c.x, TOP + 0.02, c.z), q, s.set(c.w, c.h, c.w)); minis.setMatrixAt(i, m4); minis.setColorAt(i, new THREE.Color('#6f8cff')); });
   g.add(minis);
+
+  // ---- Taipei 101: tapered base, eight flared 8-floor segments, crown and spire
+  const t101 = new THREE.Group(); t101.position.y = TOP + 0.02; g.add(t101);
+  const towerU = { uTime: holoU.uTime, uScan: holoU.uScan, uColor: { value: new THREE.Color('#9fd8ff') } };
+  const towerMat = holoMaterial(towerU, false);
+  const edgeMat = new THREE.LineBasicMaterial({ color: new THREE.Color('#9fe8ff').multiplyScalar(2), transparent: true, opacity: 0.9, fog: false });
+  const bandM = new THREE.MeshBasicMaterial({ color: new THREE.Color('#5ff3ff').multiplyScalar(2.2), fog: false });
+  const tier = (rb, rt, h, y) => {
+    const geo = new THREE.CylinderGeometry(rt, rb, h, 4, 1); geo.rotateY(Math.PI / 4); geo.translate(0, y + h / 2, 0);
+    t101.add(new THREE.Mesh(geo, towerMat));
+    t101.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat));
+    return geo;
+  };
+  tier(0.95, 0.9, 0.22, 0);                              // podium (mall)
+  tier(0.62, 0.47, 1.25, 0.22);                          // tapering base
+  let y = 1.47; const SEG = 0.34;
+  const ruyi = [];
+  for (let k = 0; k < 8; k++) {                          // the eight "bamboo" sections
+    tier(0.42, 0.56, SEG, y);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.018, 0.84), bandM); b.position.y = y + SEG; t101.add(b);
+    y += SEG;
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {  // ruyi medallions on the base
+    const d = new THREE.Mesh(new THREE.CircleGeometry(0.09, 16), bandM);
+    d.position.set(sx * 0.27, 1.3, sz * 0.27 + (sz > 0 ? 0.06 : -0.06)); d.lookAt(sx * 2, 1.3, sz * 4); ruyi.push(d); t101.add(d);
+  }
+  tier(0.36, 0.3, 0.2, y); y += 0.2;                     // crown
+  tier(0.26, 0.2, 0.16, y); y += 0.16;
+  tier(0.14, 0.1, 0.14, y); y += 0.14;
+  const spire = cyl(0.025, 0.05, 1.05, new THREE.MeshBasicMaterial({ color: new THREE.Color('#dff6ff').multiplyScalar(1.6), fog: false }), 8, 0, y + 0.52, 0); t101.add(spire);
+  const beacon = sphere(0.07, new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff3344').multiplyScalar(3), fog: false }), 0, y + 1.07, 0, 10); t101.add(beacon);
+  const T101H = y + 1.07;
+  // glow halo hugging the tower
+  const halo = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.1, T101H, 32, 1, true), new THREE.ShaderMaterial({ uniforms: { uColor: towerU.uColor, uTime: holoU.uTime },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform vec3 uColor; uniform float uTime; varying vec2 vUv;
+      void main(){ float f = pow(1. - vUv.y, 2.) * (.55 + .45*sin(vUv.y*40. - uTime*3.)); gl_FragColor = vec4(uColor * f * .12, 1.); }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  halo.position.y = T101H / 2; t101.add(halo);
+  // floating label that always faces the viewer
+  const lbl = textSign('TAIPEI 101 · 508 m', '#5ff3ff', 2.4, 0.42, { scale: 0.46 });
+  lbl.mesh.children[1].visible = false; lbl.mesh.position.set(0, T101H + 0.55, 0); t101.add(lbl.mesh);
+  lbl.mesh.children[0].onBeforeRender = (r, sc, cam) => { lbl.mesh.quaternion.copy(cam.quaternion); lbl.mesh.updateMatrixWorld(true); };
+
+  // ---- LiDAR slice sweeping up through the model
+  const slice = new THREE.Mesh(new THREE.RingGeometry(0.2, R - 0.2, 96, 1), new THREE.ShaderMaterial({ uniforms: { uColor: holoU.uColor, uA: { value: 0 } },
+    vertexShader: `varying vec2 vUv; varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `uniform vec3 uColor; uniform float uA; varying vec3 vP;
+      void main(){ float r = length(vP.xy); float g = .25 + .75*step(.9, fract(r*3.)) ; float e = 1. - smoothstep(${(R - 0.6).toFixed(2)}, ${(R - 0.2).toFixed(2)}, r);
+        gl_FragColor = vec4(uColor * g * e * uA, 1.); }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  slice.rotation.x = -Math.PI / 2; g.add(slice);
+
+  // ---- data streams rising off the tallest roofs
+  const tall = cells.slice().sort((a, b) => b.h - a.h).slice(0, 18);
+  const SP = 18 * 8, streams = particles(SP, '#9fe8ff', 0.07); g.add(streams.pts);
+
+  // ---- network arcs: tower ↔ rooftops, with packets running along them
+  const arcs = tall.slice(0, 12).map((c, i) => {
+    const a = new THREE.Vector3(0, TOP + 3.6, 0), b = new THREE.Vector3(c.x, TOP + c.h + 0.05, c.z);
+    const mid = a.clone().lerp(b, 0.5); mid.y = Math.max(a.y, b.y) + 0.9;
+    const geo = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(a, mid, b), 40, 0.014, 4, false);
+    const u = { uTime: holoU.uTime, uColor: holoU.uColor, uPh: { value: Math.random() }, uA: { value: 0.3 } };
+    const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u,
+      vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: `uniform float uTime, uPh, uA; uniform vec3 uColor; varying vec2 vUv;
+        void main(){ float p = fract(uTime*.35 + uPh); float d = vUv.x - p; float pk = exp(-d*d*900.);
+          gl_FragColor = vec4((uColor*.5 + vec3(.4)) * (uA*.35 + pk*1.8*uA + pk*.6), 1.); }`,
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    g.add(m); return u;
+  });
 
   // layer extras
   const water = new THREE.Mesh(new THREE.CircleGeometry(R - 0.1, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color('#33a8ff').multiplyScalar(1.2), transparent: true, opacity: 0, depthWrite: false }));
@@ -74,7 +139,7 @@ export function buildTwin(scene, reduced) {
   scan.rotation.x = -Math.PI / 2; scan.position.y = TOP + 1.2; g.add(scan);
   const dots = particles(140, '#ffffff', 0.09); g.add(dots.pts);
   const dotT = Array.from({ length: 140 }, () => ({ lane: ((Math.random() * 3) | 0) - 1, axis: Math.random() < 0.5, t: Math.random(), sp: rand(0.05, 0.12) * (Math.random() < 0.5 ? -1 : 1) }));
-  const netPts = cells.filter((c) => c.h > 0.4).slice(0, 10).map((c) => new THREE.Vector3(c.x, TOP + c.h + 0.1, c.z));
+  const netPts = tall.slice(0, 10).map((c) => new THREE.Vector3(c.x, TOP + c.h + 0.1, c.z));
   const netG = new THREE.BufferGeometry().setFromPoints(netPts.flatMap((p, i) => [p, netPts[(i + 3) % netPts.length]]));
   const net = new THREE.LineSegments(netG, new THREE.LineBasicMaterial({ color: new THREE.Color('#ffd23f').multiplyScalar(2.5), transparent: true, opacity: 0 })); g.add(net);
   const plume = particles(90, '#ff9a3c', 0.5); g.add(plume.pts);
@@ -85,12 +150,12 @@ export function buildTwin(scene, reduced) {
     m.rotation.x = -Math.PI / 2; m.position.y = y; g.add(m); return m; };
   const hudA = hudRing((R + 1.1) * 2, TOP + 0.45, 0.9);
   const ring = hudRing((R + 2.6) * 2, 0.04, 0.55); const ringMat = ring.material;
-  const hudB = hudRing(5.2, TOP + 3.3, 0.7);
+  const hudB = hudRing(3.4, TOP + 2.6, 0.75);
   const ringCore = new THREE.Mesh(new THREE.TorusGeometry(R + 2.25, 0.03, 6, 128), new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false })); ringCore.rotation.x = Math.PI / 2; ringCore.position.y = 0.05; g.add(ringCore);
   // compass rose marks around the ring (N E S W)
   for (let k = 0; k < 4; k++) { const tri = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.9, 3), std(k === 0 ? '#ff4d5e' : '#ffffff')); tri.rotation.x = -Math.PI / 2; tri.rotation.z = -k * Math.PI / 2; const a = k * Math.PI / 2; tri.position.set(Math.sin(a) * (R + 2.7), 0.06, -Math.cos(a) * (R + 2.7)); tri.scale.y = 0.15; g.add(tri); }
 
-  const emblem = new THREE.Group(); emblem.position.y = 6.2; g.add(emblem);
+  const emblem = new THREE.Group(); emblem.position.y = EMB_Y; g.add(emblem);
   const ER = 1.7;
   for (let i = 0; i < 7; i++) {
     const a0 = (i / 7) * Math.PI * 2 - Math.PI / 2, a1 = ((i + 1) / 7) * Math.PI * 2 - Math.PI / 2;
@@ -105,14 +170,14 @@ export function buildTwin(scene, reduced) {
   const tip = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.9, 24), std('#ffffff', { emissive: new THREE.Color('#8fa0ff'), emissiveIntensity: 0.3 })); tip.rotation.x = Math.PI; tip.position.y = -0.4; pin.add(tip);
   pin.add(sphere(0.22, std('#ff4d5e'), 0, 0.28, 0.42, 12));
   const beamU = { uTime: { value: 0 }, uColor: { value: new THREE.Color() } };
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, R * 0.8, 4.6, 48, 1, true), new THREE.ShaderMaterial({ uniforms: beamU,
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 0.2, 2.4, 48, 1, true), new THREE.ShaderMaterial({ uniforms: beamU,
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
     fragmentShader: `uniform float uTime; uniform vec3 uColor; varying vec2 vUv;
       void main(){ float s = .5 + .5*sin(vUv.y*60. - uTime*4.); float v = pow(clamp(1. - vUv.y, 0., 1.), 1.6);
         float stripe = .5 + .5*sin(vUv.x*6.2832*24.);
         gl_FragColor = vec4(uColor * v * (.05 + .07*s) * (.6 + .4*stripe), 1.); }`,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  beam.position.y = TOP + 2.4; g.add(beam);
+  beam.position.y = EMB_Y - 2.1; g.add(beam);
   const light = new THREE.PointLight(0xffffff, 30, 26, 1.6); light.position.y = 4; g.add(light);
 
   const cur = new THREE.Color(), col = new THREE.Color(), base0 = new THREE.Color('#5d78e6'), white = new THREE.Color(1, 1, 1);
@@ -156,6 +221,21 @@ export function buildTwin(scene, reduced) {
         minis.setColorAt(i, col);
       });
       minis.instanceColor.needsUpdate = true;
+      // tower, scan slice, data streams, arcs
+      holoU.uTime.value = t; holoU.uColor.value.copy(c).lerp(white, 0.45);
+      towerU.uColor.value.copy(c).lerp(white, 0.6).multiplyScalar(1.1);
+      edgeMat.color.copy(c).lerp(white, 0.55).multiplyScalar(1.6 + env * 1.2);
+      bandM.color.copy(c).lerp(white, 0.3).multiplyScalar(1.8 + env * 1.4);
+      const sk = (t / (reduced ? 10 : 6)) % 1, sh = TOP + sk * (T101H + 0.8);
+      holoU.uScan.value = sh; slice.position.y = sh; slice.material.uniforms.uA.value = Math.sin(Math.PI * sk) * (reduced ? 0.2 : 0.45);
+      beacon.visible = (t % 1.6) < 0.25;
+      for (let i = 0; i < SP; i++) {
+        const c0 = tall[(i / 8) | 0], l = ((t * (reduced ? 0.08 : 0.25) + (i % 8) / 8 + ((i / 8) | 0) * 0.37) % 1);
+        streams.pos.set([c0.x + Math.sin(i * 3.7) * 0.05, TOP + c0.h + l * 1.4, c0.z + Math.cos(i * 5.1) * 0.05], i * 3);
+        streams.sz[i] = 0.9 - l * 0.5; streams.al[i] = (1 - l) * (idx === 2 ? 0.9 : 0.4);
+      }
+      streams.mat.uniforms.uColor.value.copy(c).lerp(white, 0.5).multiplyScalar(1.5); streams.commit();
+      arcs.forEach((u) => (u.uA.value = idx === 2 ? 0.5 + env : 0.35));
       water.material.opacity = idx === 4 ? env * 0.45 : 0; water.position.y = TOP + 0.05 + env * 0.35;
       scan.material.opacity = idx === 5 ? env : 0; scan.position.x = ((t * 1.6) % 12) - 6; scan.rotation.z = Math.PI / 2;
       net.material.opacity = idx === 2 ? env : 0;
@@ -175,7 +255,7 @@ export function buildTwin(scene, reduced) {
       }
       plume.commit();
       emblem.rotation.y = t * (reduced ? 0.1 : 0.4);
-      emblem.position.y = 6.2 + Math.sin(t * 1.1) * (reduced ? 0.05 : 0.22);
+      emblem.position.y = EMB_Y + Math.sin(t * 1.1) * (reduced ? 0.05 : 0.22);
     },
   };
 }
@@ -194,4 +274,40 @@ function hudTex() {
     x.lineWidth = i % 15 === 0 ? 3 : 1.5; x.beginPath(); x.moveTo(Math.cos(a) * m * 0.88, Math.sin(a) * m * 0.88); x.lineTo(Math.cos(a) * m * (0.88 - L), Math.sin(a) * m * (0.88 - L)); x.stroke(); }
   for (let i = 0; i < 24; i++) arc(m * 0.76, 2, (i / 24) * Math.PI * 2, (i / 24 + 1 / 48) * Math.PI * 2, 0.5);
   _hud = new THREE.CanvasTexture(c); _hud.anisotropy = 4; return _hud;
+}
+
+/** Hologram building shader: lit window grid, fresnel rim, glowing edges and a LiDAR scan band. */
+function holoMaterial(u, instanced) {
+  return new THREE.ShaderMaterial({
+    uniforms: u, defines: instanced ? { INST: 1 } : { TOWER: 1 },
+    vertexShader: `uniform vec3 uColor; varying vec3 vCol, vN, vV; varying vec2 vUv; varying float vY; varying vec3 vL;
+      void main(){ vUv = uv; vL = position;
+        #ifdef INST
+          vec4 wp = modelMatrix*instanceMatrix*vec4(position,1.); vCol = instanceColor; vN = normalize(mat3(modelMatrix*instanceMatrix)*normal);
+        #else
+          vec4 wp = modelMatrix*vec4(position,1.); vCol = uColor; vN = normalize(mat3(modelMatrix)*normal);
+        #endif
+        vY = wp.y; vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix*viewMatrix*wp; }`,
+    fragmentShader: `uniform float uTime, uScan; uniform vec3 uColor; varying vec3 vCol, vN, vV; varying vec2 vUv; varying float vY; varying vec3 vL;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
+      void main(){
+        vec3 n = normalize(vN); float top = step(.5, n.y);
+        #ifdef TOWER
+          float ux = fract(vUv.x*4.); float colC = vUv.x*4.*7.;
+        #else
+          float ux = vUv.x; float colC = (abs(n.x) > .5 ? vL.z : vL.x)*7. + .5;
+        #endif
+        float e = min(min(ux, 1.-ux), min(vUv.y, 1.-vUv.y));
+        float edge = (1. - smoothstep(0., .06, e)) * (1. - top*.5);
+        float fl = vY*26.;
+        float win = step(.42, fract(fl)) * step(.3, fract(colC)) * (1. - top);
+        float id = hash(floor(vec2(colC, fl)) + floor(vCol.xy*40.));
+        float lit = step(.38, fract(id*7.3 + floor(uTime*.25 + id*9.)*.31));
+        float fres = pow(1. - abs(dot(n, normalize(vV))), 2.2);
+        float scan = exp(-pow((vY - uScan)*9., 2.));
+        vec3 body = vec3(.015,.03,.08) + vCol*.08;
+        vec3 col = body + vCol*(win*lit*.75 + fres*.8 + edge*1.1 + top*.45) + mix(vCol, vec3(1.), .5)*scan*1.4;
+        gl_FragColor = vec4(col, 1.); }`,
+  });
 }

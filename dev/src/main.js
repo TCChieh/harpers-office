@@ -94,6 +94,15 @@ function ringPoint(s) {
   if (s < 3 * L) return new THREE.Vector3(RING - (s - 2 * L), 0, RING);
   return new THREE.Vector3(-RING, 0, RING - (s - 3 * L));
 }
+const LANE = 0.75;
+/** Ring point pushed outward (+) or inward (−) off the centre line. */
+function lanePoint(s, off) {
+  const p = ringPoint(s);
+  if (!off) return p;
+  if (Math.abs(p.x) >= RING - 1e-3) p.x += Math.sign(p.x) * off;
+  if (Math.abs(p.z) >= RING - 1e-3) p.z += Math.sign(p.z) * off;
+  return p;
+}
 function ringParam(p) {
   const L = 2 * RING, x = Math.max(-RING, Math.min(RING, p.x)), z = Math.max(-RING, Math.min(RING, p.z));
   const c = [[Math.abs(p.z + RING), x + RING], [Math.abs(p.x - RING), L + z + RING], [Math.abs(p.z - RING), 2 * L + RING - x], [Math.abs(p.x + RING), 3 * L + RING - z]];
@@ -128,7 +137,7 @@ const sprites = ['#ffc6ec', '#fff1a8'].map((c, i) => {
 
 // ------------------------------------------------------------------ agents
 let CROWD = []; // every walking creature (agents + NOVA), filled once they exist
-const AVOID_AHEAD = 2.6, AVOID_SIDE = 1.5, STALL_T = 1.2;
+const AVOID_AHEAD = 3.4, AVOID_SIDE = 1.7, STALL_T = 1.2, SEP = 1.45;
 class Agent {
   constructor(c, room, idx) {
     this.c = c; this.room = room; this.idx = idx;
@@ -155,33 +164,44 @@ class Agent {
     else { s1 = ringParam(target); tail = [target]; }
     let d = s1 - s0; if (d > PER / 2) d -= PER; if (d < -PER / 2) d += PER;
     const steps = Math.ceil(Math.abs(d) / 1.5);
-    for (let i = 1; i <= steps; i++) pts.push(ringPoint(s0 + (d * i) / steps));
+    // keep right: walking with increasing s puts the right hand on the outside, so the two directions use two lanes
+    const lane = d >= 0 ? LANE : -LANE;
+    for (let i = 1; i <= steps; i++) pts.push(lanePoint(s0 + (d * i) / steps, i === steps ? 0 : lane));
     return pts.concat(tail);
   }
   exitWay(r) { const w = r.custom.way; return w.slice(0, -1).reverse().map((v) => toW(r, v)); }
   go(pts, speed, onArrive) { this.path = pts; this.speed = speed; this.mode = 'walk'; this.atSeat = false; this.arrive = onArrive; this.best = Infinity; this.stall = 0; this.toSeat = false; }
   /** Walking direction toward (ux,uz), bent sideways around anyone ahead. Everybody keeps right, so two creatures meeting head-on slide past each other instead of pushing chest to chest. */
-  steer(ux, uz) {
+  steer(ux, uz, dt) {
     const rx = uz, rz = -ux; // this creature's right-hand side
     let side = 0;
+    const pass = this.pass || (this.pass = new Map());
     for (const o of CROWD) {
       if (o === this || o.atSeat) continue;
       const ox = o.pos.x - this.pos.x, oz = o.pos.z - this.pos.z;
-      const ahead = ox * ux + oz * uz; if (ahead <= 0 || ahead > AVOID_AHEAD) continue;
-      const lat = ox * rx + oz * rz; if (Math.abs(lat) > AVOID_SIDE) continue;
+      const ahead = ox * ux + oz * uz, lat = ox * rx + oz * rz;
+      if (ahead <= 0 || ahead > AVOID_AHEAD || Math.abs(lat) > AVOID_SIDE) { pass.delete(o); continue; }
+      // choose a side once per encounter and stick to it — flipping sides every frame is what made them shake
+      let sd = pass.get(o);
+      if (sd === undefined) {
+        const oncoming = o.mode === 'walk' && (o.vx || 0) * ux + (o.vz || 0) * uz < -0.3;
+        sd = oncoming || Math.abs(lat) < 0.25 ? 1 : lat > 0 ? -1 : 1; // head-on → both keep right
+        pass.set(o, sd);
+      }
       const w = (1 - ahead / AVOID_AHEAD) * (1 - Math.abs(lat) / AVOID_SIDE);
-      side += (lat > 0.15 ? -1 : 1) * w; // pass on the side away from them; dead ahead → keep right
+      side += sd * w;
     }
-    if (!side) return [ux, uz];
-    const k = Math.max(-1.6, Math.min(1.6, side * 1.6));
-    const vx = ux + rx * k, vz = uz + rz * k, l = Math.hypot(vx, vz);
+    const k = Math.max(-1.3, Math.min(1.3, side * 1.8));
+    this.kS = (this.kS || 0) + (k - (this.kS || 0)) * Math.min(1, dt * 5); // ease the sidestep in and out
+    if (Math.abs(this.kS) < 1e-3) return [ux, uz];
+    const vx = ux + rx * this.kS, vz = uz + rz * this.kS, l = Math.hypot(vx, vz);
     return [vx / l, vz / l];
   }
   /** Called when a waypoint stops getting closer: skip it if we are nearly there (someone is standing on it), otherwise step aside and retry. */
   unstick(d, ux, uz) {
     this.stall = 0; this.best = Infinity;
     if (d < 2.5 && (this.path.length > 1 || !this.toSeat)) { this.path.shift(); return; } // (arriving at a seat snaps onto it, so never skip that one)
-    const s = Math.random() < 0.5 ? 1 : -1;
+    const s = this.uSide = this.uSide === 1 ? -1 : 1; // right first, then left on the next try
     this.path.unshift(new THREE.Vector3(this.pos.x + uz * s * 1.6 + ux * 0.6, this.path[0].y, this.pos.z - ux * s * 1.6 + uz * 0.6));
   }
   goSeat() {
@@ -228,7 +248,8 @@ class Agent {
         const dx = tgt.x - this.pos.x, dz = tgt.z - this.pos.z, d = Math.hypot(dx, dz);
         const step = this.speed * dt;
         const ux = d > 1e-6 ? dx / d : 0, uz = d > 1e-6 ? dz / d : 0;
-        const [vx, vz] = d <= step ? [ux, uz] : this.steer(ux, uz);
+        const [vx, vz] = d <= step ? [ux, uz] : this.steer(ux, uz, dt);
+        this.vx = vx; this.vz = vz;
         const nx = d <= step ? tgt.x : this.pos.x + vx * step, nz = d <= step ? tgt.z : this.pos.z + vz * step;
         if (!world.canStep(this.pos.x, this.pos.z, nx, nz, 1.0)) { anim = 'idle'; this.yawT = Math.atan2(dx, dz); this.stall = 0; this.best = Infinity; } // wait at the kerb (not stuck)
         else if (d <= step) { this.pos.x = tgt.x; this.pos.z = tgt.z; this.path.shift(); this.best = Infinity; this.stall = 0; }
@@ -647,16 +668,23 @@ function frame() {
     const A = crowd[i], B = crowd[j];
     if (A.atSeat || B.atSeat) continue;
     const dx = B.pos.x - A.pos.x, dz = B.pos.z - A.pos.z, d = Math.hypot(dx, dz);
-    if (d > 0.001 && d < 1.5) {
-      const push = (1.5 - d) * 0.5 * Math.min(1, dt * 6) / d;
+    if (d > 0.001 && d < SEP) {
       const aM = A.mode === 'walk' || A.mode === 'pause', bM = B.mode === 'walk' || B.mode === 'pause';
-      if (aM) { A.pos.x -= dx * push; A.pos.z -= dz * push; }
-      if (bM) { B.pos.x += dx * push; B.pos.z += dz * push; }
+      if (!aM && !bM) continue;
+      const push = (SEP - d) * Math.min(1, dt * 3) / d / (aM && bM ? 2 : 1);
+      let px = dx * push, pz = dz * push;
+      // two walkers: turn the push sideways to their walking direction so they glide past instead of bouncing back
+      if (A.mode === 'walk' && B.mode === 'walk' && A.vx !== undefined) {
+        const tx = A.vx, tz = A.vz, along = px * tx + pz * tz;
+        px -= tx * along * 0.8; pz -= tz * along * 0.8;
+      }
+      if (aM) { A.pos.x -= px; A.pos.z -= pz; }
+      if (bM) { B.pos.x += px; B.pos.z += pz; }
     }
   }
   sprites.forEach((s, i) => {
     const a = T * (reduced ? 0.15 : 0.6) + s.ph;
-    s.g.position.set(Math.cos(a) * 3.4, 6.6 + Math.sin(T * 1.6 + i) * 0.4, Math.sin(a) * 3.4);
+    s.g.position.set(Math.cos(a) * 3.4, 7.4 + Math.sin(T * 1.6 + i) * 0.4, Math.sin(a) * 3.4);
     s.g.rotation.y = -a + Math.PI;
     s.g.children.forEach((c) => { if (c.userData.s) c.rotation.z = c.userData.s * Math.sin(T * 14) * 0.5; });
   });

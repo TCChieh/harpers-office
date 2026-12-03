@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { G, BLOCK, CAMPUS, COLORS } from './config.js';
 import { neon, std, box, cyl, sphere, canvasTex, rand, setDayNeon, clamp, lerp } from './util.js';
+import { buildParks } from './parks.js';
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const C = (h) => new THREE.Color(h);
@@ -59,7 +60,7 @@ export function buildWorld(scene, reduced, hourOverride) {
   const cityMats = [];
   const roads = new THREE.Group(); scene.add(roads);
   for (let i = 0; i < 230; i++) {
-    const a = Math.random() * Math.PI * 2, r = rand(62, 320);
+    const a = Math.random() * Math.PI * 2, r = rand(92, 330); // the greenbelt park fills 45–90
     const x = Math.sin(a) * r, z = Math.cos(a) * r;
     const camSide = z > 20;
     let h = rand(4, 14) + Math.max(0, r - 80) * rand(0.05, 0.35);
@@ -402,5 +403,6 @@ export function buildWorld(scene, reduced, hourOverride) {
   ups.push((t, dt) => { acc += dt; if (acc > 5) { acc = 0; apply(); } });
   apply();
 
+  ups.push(...buildParks(scene, trees, state, reduced).ups);
   return { ups, state, sun, obstacles, cars, canStep };
 }
