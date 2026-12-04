@@ -50,7 +50,7 @@ const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.5, 26
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.dampingFactor = 0.07;
 controls.minDistance = 8; controls.maxDistance = 200;
-controls.minPolarAngle = 0.3; controls.maxPolarAngle = 1.25;
+controls.minPolarAngle = 0.3; controls.maxPolarAngle = 1.56; // low enough to see the horizon and Fuji
 controls.screenSpacePanning = false;
 controls.rotateSpeed = 0.6; controls.zoomSpeed = 0.8;
 

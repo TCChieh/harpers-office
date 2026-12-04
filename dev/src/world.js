@@ -3,6 +3,7 @@ import { G, BLOCK, CAMPUS, COLORS } from './config.js';
 import { neon, std, box, cyl, sphere, canvasTex, rand, setDayNeon, clamp, lerp } from './util.js';
 import { buildParks } from './parks.js';
 import { buildFunpark } from './funpark.js';
+import { buildFuji, fujiViewAngle } from './fuji.js';
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const C = (h) => new THREE.Color(h);
@@ -110,6 +111,7 @@ export function buildWorld(scene, reduced, hourOverride) {
         gl_FragColor = vec4(c, 1.); }`,
   });
   scene.add(new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), skyMat));
+  const fuji = buildFuji(scene);
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffffff, 2); sun.castShadow = true;
@@ -118,7 +120,7 @@ export function buildWorld(scene, reduced, hourOverride) {
   scene.add(sun, sun.target);
 
   // ---------- ground & far city ----------
-  const far = new THREE.Mesh(new THREE.CircleGeometry(700, 64), std('#9bb59a'));
+  const far = new THREE.Mesh(new THREE.CircleGeometry(880, 64), std('#9bb59a'));
   far.rotation.x = -Math.PI / 2; far.position.y = -0.05; far.receiveShadow = true; scene.add(far);
   const farMat = far.material;
 
@@ -135,6 +137,9 @@ export function buildWorld(scene, reduced, hourOverride) {
     const camSide = z > 20;
     let h = rand(4, 14) + Math.max(0, r - 80) * rand(0.05, 0.35);
     if (camSide) h = Math.min(h, 3 + Math.max(0, r - 90) * 0.12);
+    const vf = fujiViewAngle(x, z); // keep the sightline to Fuji open: none dead ahead, only low ones beside it
+    if (vf < 0.25) continue;
+    if (vf < 0.45) h = Math.min(h, 6);
     const w = rand(8, 18), d = rand(8, 18);
     const tex = winTex.clone(); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(Math.max(1, Math.round(w / 5)), Math.max(1, Math.round(h / 5)));
     const m = new THREE.MeshToonMaterial({ color: pastel[i % pastel.length], emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0 });
@@ -546,6 +551,7 @@ export function buildWorld(scene, reduced, hourOverride) {
     sun.color.copy(PAL.day.sun).lerp(PAL.dusk.sun, s.dusk).lerp(PAL.night.sun, s.night);
     sun.intensity = lerp(0.35, 2.4, s.day);
     skyMat.uniforms.uSun.value.copy(sun.position).normalize(); skyMat.uniforms.uSunC.value.copy(sun.color);
+    fuji.update(s, fog.color, sun.position);
     cityMats.forEach((m) => (m.emissiveIntensity = s.night * 0.9));
     poolMat.opacity = s.night * 0.55;
     setDayNeon(lerp(0.55, 1, s.night));
