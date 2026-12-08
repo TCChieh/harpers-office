@@ -236,18 +236,21 @@ export function buildTwin(scene, reduced) {
 
   const emblem = new THREE.Group(); emblem.position.y = EMB_Y; g.add(emblem);
   const ER = 1.7;
-  for (let i = 0; i < 7; i++) {
-    const a0 = (i / 7) * Math.PI * 2 - Math.PI / 2, a1 = ((i + 1) / 7) * Math.PI * 2 - Math.PI / 2;
-    const p0 = new THREE.Vector3(Math.cos(a0) * ER, Math.sin(a0) * ER, 0), p1 = new THREE.Vector3(Math.cos(a1) * ER, Math.sin(a1) * ER, 0);
-    const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, p0.distanceTo(p1), 8), neon(COLORS[i], 3.4));
-    seg.position.copy(p0).add(p1).multiplyScalar(0.5); seg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p1.clone().sub(p0).normalize()); emblem.add(seg);
-  }
-  const gyro = new THREE.Mesh(new THREE.TorusGeometry(ER + 0.45, 0.018, 6, 128), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.8), fog: false })); emblem.add(gyro);
-  for (let i = 0; i < 7; i++) { const a = (i / 7) * Math.PI * 2 - Math.PI / 2; emblem.add(sphere(0.13, neon(COLORS[i], 3.2), Math.cos(a) * ER, Math.sin(a) * ER, 0, 12)); }
-  const pin = new THREE.Group(); emblem.add(pin); // a map pin in the middle
-  pin.add(sphere(0.55, std('#ffffff', { emissive: new THREE.Color('#8fa0ff'), emissiveIntensity: 0.3 }), 0, 0.25, 0, 24));
-  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.9, 24), std('#ffffff', { emissive: new THREE.Color('#8fa0ff'), emissiveIntensity: 0.3 })); tip.rotation.x = Math.PI; tip.position.y = -0.4; pin.add(tip);
-  pin.add(sphere(0.22, std('#ff4d5e'), 0, 0.28, 0.42, 12));
+  // Harper's mark in 3D: two satellites on crossed, tilted orbits, each rolling slowly as it flies.
+  const gyro = new THREE.Group(); // was a spinning hoop; kept so the update loop stays unchanged
+  const pin = new THREE.Group(); emblem.add(pin);
+  const bodyM = std('#ffffff', { emissive: new THREE.Color('#dfe6ff'), emissiveIntensity: 0.5 }), panelM = neon('#5d8cff', 2.2), boomM = neon('#dfe6ff', 2);
+  const orbit = (radius, tiltX, tiltZ, scale) => {
+    const tilt = new THREE.Group(); tilt.rotation.set(tiltX, 0, tiltZ); pin.add(tilt);
+    const spin = new THREE.Group(); tilt.add(spin);
+    const sat = new THREE.Group(); sat.position.x = radius; sat.scale.setScalar(scale); spin.add(sat);
+    // it flies along z; boom and solar panels reach out radially (x), so rolling about z turns them like a pinwheel
+    const boom = cyl(0.018, 0.018, 1.5, boomM, 6); boom.rotation.z = Math.PI / 2;
+    sat.add(box(0.34, 0.34, 0.42, bodyM), boom, box(0.6, 0.02, 0.3, panelM, 0.6, 0, 0), box(0.6, 0.02, 0.3, panelM, -0.6, 0, 0));
+    return { spin, sat };
+  };
+  const satA = orbit(ER + 0.2, 0.35, 0.25, 1), satB = orbit(ER - 0.15, -0.45, -0.3, 0.85);
+  satB.spin.rotation.y = Math.PI; // start on opposite sides
   const beamU = { uTime: { value: 0 }, uColor: { value: new THREE.Color() } };
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 0.2, 2.4, 48, 1, true), new THREE.ShaderMaterial({ uniforms: beamU,
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
@@ -346,6 +349,9 @@ export function buildTwin(scene, reduced) {
       }
       plume.commit();
       emblem.rotation.y = t * (reduced ? 0.1 : 0.4);
+      { const k = reduced ? 0.2 : 1; // two orbits, opposite directions, each satellite rolling as it goes
+        satA.spin.rotation.y = t * 0.75 * k; satB.spin.rotation.y = Math.PI - t * 0.55 * k;
+        satA.sat.rotation.z = t * 0.9 * k; satB.sat.rotation.z = -t * 1.2 * k; }
       emblem.position.y = EMB_Y + Math.sin(t * 1.1) * (reduced ? 0.05 : 0.22);
     },
   };
