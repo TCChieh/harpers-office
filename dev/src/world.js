@@ -3,7 +3,7 @@ import { G, BLOCK, CAMPUS, COLORS } from './config.js';
 import { neon, std, box, cyl, sphere, canvasTex, rand, setDayNeon, clamp, lerp } from './util.js';
 import { buildParks } from './parks.js';
 import { buildFunpark } from './funpark.js';
-import { buildFuji, fujiViewAngle } from './fuji.js';
+import { buildFuji, buildDeck, fujiViewAngle } from './fuji.js';
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const C = (h) => new THREE.Color(h);
@@ -112,6 +112,7 @@ export function buildWorld(scene, reduced, hourOverride) {
   });
   scene.add(new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), skyMat));
   const fuji = buildFuji(scene);
+  buildDeck(scene);
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffffff, 2); sun.castShadow = true;
