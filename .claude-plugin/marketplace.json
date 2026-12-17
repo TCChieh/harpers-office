@@ -6,7 +6,7 @@
       "name": "harpers-office",
       "source": "./",
       "description": "Neon 3D office that visualizes your running Claude Code sessions.",
-      "version": "1.4.1"
+      "version": "1.5.0"
     }
   ]
 }
