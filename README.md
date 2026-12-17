@@ -58,12 +58,12 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 | `SubagentStart`, or a tool call carrying `agent_id` | a subagent helper appears (the parent's status is not changed) |
 | `SubagentStop` | the helper leaves |
 
-**Privacy:** only the session id, the project folder name, the status, the Claude Code process id, its timestamps, how long the last stretch of work took, the optional lab key from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
+**Privacy:** only the session id, the project folder name, the status, the Claude Code process id, its timestamps, how long the last stretch of work took, the optional lab pin from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
 
 The page polls `roster.js` every 2 seconds and seats each session in the lab that fits its project:
 
-1. **Pin:** a `.claude/office-lab` file in the project whose first word is a lab key (`heat`, `air`, `data`, `green`, `flood`, `sky`, `crowd`).
-2. **Keywords:** otherwise the project folder name is matched against each lab's keywords (e.g. `geo-flood-model` → Flood Lab). Keywords are editable in Settings.
+1. **Pin:** a `.claude/office-lab` file in the project whose first line names the lab: its key (`heat`, `air`, `data`, `green`, `flood`, `sky`, `crowd`), its number (`1`–`7`), its room name or its creature's name (`Drip`, or the name you gave it in Settings).
+2. **Keywords:** otherwise the project folder name is matched against each lab's keywords (e.g. `geo-flood-model` → Flood Lab). The name is split into words, camelCase included (`FloodModel` → flood, model); a keyword must match whole words, and one of 3+ letters may also match the start of a word (`web` → `website`) but never the middle (`rain` does not match `train`). Keywords with Chinese characters match anywhere. Keywords are editable in Settings.
 3. **Fallback:** sessions that match nothing take a free lab, Data Lab first.
 
 A session keeps its lab while it lives. If its own lab was taken, it borrows a free one and moves home once that lab frees up and it is between tasks. Up to seven sessions get a lab; extras wait for a seat.
