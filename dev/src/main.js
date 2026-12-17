@@ -948,4 +948,4 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMaxDistance();
   renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); bloom.setSize(innerWidth, innerHeight);
 });
-window.__office = { bloom, scene, agents, rooms, lobby, camera, controls, goHome, viewRoom, viewAgent };
+window.__office = { bloom, scene, world, agents, rooms, lobby, camera, controls, goHome, viewRoom, viewAgent };
