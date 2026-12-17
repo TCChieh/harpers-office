@@ -3,6 +3,19 @@
 Notable changes to Harper's Office, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 Releases before 1.3.0 are not recorded here.
 
+## [1.5.1] - 2026-12-17
+
+### Added
+- The map legend shows a colour ramp and value range for the active digital-twin layer (e.g. 24 – 40 °C, NDVI −0.1 – 0.9).
+  The values are illustrative, not real observations, and are marked 示意.
+
+### Changed
+- Buildings in the digital twin are coloured with the same ramp as the legend instead of shades of one colour.
+- On the Flood layer, depth increases away from the flood edge instead of being simply wet or dry.
+
+### Known issues
+- The translucent water on the Flood layer covers the buildings, so differences in depth are hard to see.
+
 ## [1.5.0] - 2026-12-17
 
 ### Added

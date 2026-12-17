@@ -938,7 +938,8 @@ function frame() {
 }
 // map legend: current digital-twin layer
 const legend = $('#legend-layer');
-twin.state.onLayer = (i) => { legend.style.setProperty('--c', COLORS[i]); legend.querySelector('b').textContent = LAYERS[i].name; legend.querySelector('small').textContent = LAYERS[i].zh; };
+twin.state.onLayer = (i) => { legend.style.setProperty('--c', COLORS[i]); legend.querySelector('b').textContent = LAYERS[i].name; legend.querySelector('small').textContent = LAYERS[i].zh;
+  const lg = twin.legend(i); legend.querySelector('.ramp').style.background = lg.css; legend.querySelector('.range').textContent = `${lg.range}（示意）`; };
 function fitMaxDistance() { const h = home(); controls.maxDistance = Math.max(200, h.p.distanceTo(h.t) + 10); }
 fitMaxDistance();
 refreshHUD();

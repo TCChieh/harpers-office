@@ -4,6 +4,23 @@ import { neon, std, cyl, box, sphere, particles, rand, textSign } from './util.j
 
 const RAIN = COLORS.map((c) => new THREE.Color(c));
 const EMB_Y = 9.6;
+// Colour ramp and value range per layer (same order as LAYERS). The buildings and the map legend share these; values are illustrative.
+const RAMPS = [
+  { range: '24 – 40 °C', stops: [[0, '#2b3cff'], [0.3, '#21c7ff'], [0.6, '#ffe14a'], [0.8, '#ff7a1a'], [1, '#ff2d2d']] },
+  { range: 'PM2.5 5 – 75 µg/m³', stops: [[0, '#2ecc71'], [0.35, '#f4d03f'], [0.6, '#ff8c1a'], [0.8, '#ff3b3b'], [1, '#9b3bff']] },
+  { range: '訊號 弱 – 強', stops: [[0, '#5d78e6'], [1, COLORS[2]]] },
+  { range: 'NDVI −0.1 – 0.9', stops: [[0, '#6b4a2b'], [0.35, '#b9a24a'], [0.65, '#7ccf4a'], [1, '#1fa64a']] },
+  { range: '0 – 1.2 m', stops: [[0, '#bfefff'], [0.4, '#3fb0ff'], [0.75, '#1b5fd6'], [1, '#0b2a8a']] },
+  { range: '未掃描 – 掃描中', stops: [[0, '#5d78e6'], [1, COLORS[5]]] },
+  { range: '0 – 6 人 / 100 m²', stops: [[0, '#2a0a4a'], [0.35, '#8a1aa8'], [0.65, '#ff3d8a'], [0.9, '#ffb020'], [1, '#fff3a0']] },
+].map((r) => ({ ...r, cols: r.stops.map(([o, c]) => [o, new THREE.Color(c)]) }));
+/** Colour of value f (0..1) on a layer's ramp. */
+function rampColor(layer, f, out) {
+  const cs = RAMPS[layer].cols; let i = 1;
+  while (i < cs.length - 1 && f > cs[i][0]) i++;
+  const [o0, c0] = cs[i - 1], [o1, c1] = cs[i];
+  return out.copy(c0).lerp(c1, Math.min(1, Math.max(0, (f - o0) / (o1 - o0))));
+}
 
 /** Centre plaza: a 3D "digital twin" of the city on a map table, cycling GIS layers in rainbow order. */
 export function buildTwin(scene, reduced) {
@@ -262,12 +279,14 @@ export function buildTwin(scene, reduced) {
   beam.position.y = EMB_Y - 2.1; g.add(beam);
   const light = new THREE.PointLight(0xffffff, 30, 26, 1.6); light.position.y = 4; g.add(light);
 
-  const cur = new THREE.Color(), col = new THREE.Color(), base0 = new THREE.Color('#5d78e6'), white = new THREE.Color(1, 1, 1);
+  const cur = new THREE.Color(), col = new THREE.Color(), rc = new THREE.Color(), base0 = new THREE.Color('#5d78e6'), white = new THREE.Color(1, 1, 1);
   const PER = reduced ? 8 : 5;
   const state = { idx: 0, env: 0, color: cur };
   let lastIdx = -1;
   return {
     group: g, emblem, state, TOP,
+    /** CSS gradient and value range for the map legend. */
+    legend(i) { return { css: `linear-gradient(90deg, ${RAMPS[i].stops.map(([o, c]) => `${c} ${o * 100}%`).join(', ')})`, range: RAMPS[i].range }; },
     update(t, dt) {
       const k = t / PER, idx = Math.floor(k) % 7, f = k - Math.floor(k);
       const env = Math.pow(Math.sin(Math.PI * Math.min(f / 0.94, 1)), 2);
@@ -294,12 +313,13 @@ export function buildTwin(scene, reduced) {
           case 1: w = Math.max(0, 1 - Math.hypot(cc.x - (t * 0.6 % 12 - 6), cc.z - 1) / 3); break; // smog plume drifting
           case 2: w = cc.h > 0.4 ? 1 : 0.15; break;
           case 3: w = (Math.sin(cc.x * 1.3) * Math.cos(cc.z * 1.1) + 1) * 0.5 < 0.45 ? 1 : 0.1; break;
-          case 4: w = cc.z > 1.5 - Math.sin(t) * 0.6 ? 1 : 0.1; break;
+          case 4: { const d = cc.z - (1.5 - Math.sin(t) * 0.6); w = d > 0 ? Math.min(1, 0.2 + d * 0.35) : 0; break; } // deeper away from the flood edge
           case 5: w = Math.abs(cc.x - (((t * 1.6) % 12) - 6)) < 0.8 ? 1 : 0.25; break;
           default: w = Math.max(0, 1 - (Math.abs(cc.x) < Math.abs(cc.z) ? Math.abs(cc.x) : Math.abs(cc.z)) / 2.2); // crowding near streets
         }
-        col.copy(base0).lerp(c, Math.min(1, w) * (0.35 + env * 0.65));
-        if (w > 0.6) col.multiplyScalar(1 + env * 1.1);
+        // dry buildings keep the neutral hologram blue; everything else takes its value's colour from the legend ramp
+        col.copy(base0); if (idx !== 4 || w > 0) col.lerp(rampColor(idx, w, rc), 0.35 + env * 0.65);
+        if (w > 0.6) col.multiplyScalar(1 + env * 0.5);
         minis.setColorAt(i, col);
       });
       minis.instanceColor.needsUpdate = true;
