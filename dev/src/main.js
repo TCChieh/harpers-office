@@ -641,14 +641,42 @@ function applyRoster(r, mode) {
 const FALLBACK = [2, 0, 1, 3, 4, 5, 6]; // unmatched sessions: Data lab (general dev / on-call) first, then in order
 const seatOf = new Map(); // session id → { lab, why } — sticky while the session lives, so nobody switches labs mid-task
 const kwList = (i) => settings.kw[i].split(/[,，、]/).map((w) => w.trim().toLowerCase()).filter(Boolean);
+/** "ClaudeCode", "my_webApp2" → ["claude","code"], ["my","web","app","2"]: split camelCase, letter/digit runs and separators. */
+const tokenize = (x) => String(x || '').normalize('NFKC')
+  .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+  .replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2')
+  .toLowerCase().split(/[^a-z0-9\u3400-\u9fff]+/).filter(Boolean);
+const squash = (x) => String(x || '').normalize('NFKC').toLowerCase().replace(/[\s_\-.]+/g, '');
+/** A keyword matches whole words of the project name, in order ("pm2.5", "remote sensing"). The last word may also be the start of a
+ *  longer word when it has 3+ letters ("web" → website, "app" → Application), but never the middle ("rain" ≠ train, "park" ≠ sparkle).
+ *  Keywords with CJK characters match anywhere in the name. */
+function kwHit(w, name, tokens) {
+  if (/[\u3400-\u9fff]/.test(w)) return name.normalize('NFKC').toLowerCase().includes(w.normalize('NFKC'));
+  const kt = tokenize(w); if (!kt.length) return false;
+  for (let i = 0; i + kt.length <= tokens.length; i++) {
+    let ok = true;
+    for (let j = 0; j < kt.length && ok; j++) {
+      const t = tokens[i + j], k = kt[j], last = j === kt.length - 1;
+      ok = t === k || (last && k.length >= 3 && /^[a-z]/.test(k) && t.startsWith(k));
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+/** .claude/office-lab may name the lab by key, type, number, room name or the creature's name (default or renamed in settings). */
+function pinnedLab(pin) {
+  const p = squash(pin); if (!p) return -1;
+  const n = /^\d{1,3}$/.test(p) ? parseInt(p, 10) - 1 : -1;
+  if (n >= 0 && n < ROOMS.length) return n;
+  return ROOMS.findIndex((r, i) => [r.key, r.type, r.name, r.room, settings.rooms[i], settings.names[i]].some((x) => squash(x) === p));
+}
 function preferredLab(s) {
-  const pin = String(s.lab || '').toLowerCase();
-  if (pin) { const i = ROOMS.findIndex((r) => r.key === pin || r.type.toLowerCase() === pin); if (i >= 0) return { lab: i, why: `專案指定（.claude/office-lab: ${pin}）` }; }
-  const name = String(s.project || '').toLowerCase(), tokens = name.split(/[^a-z0-9\u3400-\u9fff.]+/).filter(Boolean);
+  const pin = String(s.lab || '').trim();
+  if (pin) { const i = pinnedLab(pin); if (i >= 0) return { lab: i, why: `專案指定（.claude/office-lab: ${pin}）` }; }
+  const name = String(s.project || ''), tokens = tokenize(name);
   let best = null;
   ROOMS.forEach((r, i) => kwList(i).forEach((w) => {
-    const hit = w.length <= 3 && /^[a-z0-9.]+$/.test(w) ? tokens.includes(w) : name.includes(w); // short latin keywords must match a whole word
-    if (hit && (!best || w.length > best.w.length)) best = { lab: i, w };
+    if (kwHit(w, name, tokens) && (!best || squash(w).length > squash(best.w).length)) best = { lab: i, w };
   }));
   return best ? { lab: best.lab, why: `關鍵字「${best.w}」` } : null;
 }
@@ -723,7 +751,7 @@ $('#settings-form').addEventListener('submit', (e) => {
   seatOf.clear(); lastSig = ''; poll();
   saveSettings(); refreshHUD(); dlg.close(); toast('已儲存在這個瀏覽器');
 });
-$('#set-reset').addEventListener('click', () => { settings = defaults(); saveSettings(); fillSettings(); refreshHUD(); toast('已恢復預設'); });
+$('#set-reset').addEventListener('click', () => { settings = defaults(); saveSettings(); fillSettings(); seatOf.clear(); lastSig = ''; poll(); refreshHUD(); toast('已恢復預設'); });
 $('#set-cancel').addEventListener('click', () => dlg.close());
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2200); }
 $('#btn-roster').addEventListener('click', (e) => { const p = $('#roster'); const open = p.classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', open); });

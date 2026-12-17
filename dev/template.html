@@ -286,7 +286,7 @@ dialog code{font-family:var(--mono);font-size:12px;background:rgba(255,255,255,.
     <div><h2 id="set-title">辦公室設定</h2><p>名稱只存在這個瀏覽器（localStorage），不會寫進任何檔案。</p></div>
     <div class="field"><label for="company">公司名稱</label><input id="company" name="company" maxlength="32" autocomplete="off" /></div>
     <div><div id="set-rooms-head" class="field"><label>房間與主管</label></div><div id="set-rooms"></div></div>
-    <div><div class="field"><label>Lab 指派關鍵字</label><p>新 session 會依專案資料夾名稱找到對應的 Lab。用逗號分隔；也可以在專案裡放一個 <code>.claude/office-lab</code> 檔，內容寫 Lab 代號（例如 <code>flood</code>）來指定。都沒對到就依開啟順序。</p></div><div id="set-kw"></div></div>
+    <div><div class="field"><label>Lab 指派關鍵字</label><p>新 session 會依專案資料夾名稱找到對應的 Lab：關鍵字要對到完整的字（<code>ClaudeCode</code> 會拆成 claude、code），3 個字母以上的關鍵字也能對到字首（<code>web</code> → website）。用逗號分隔。也可以在專案裡放一個 <code>.claude/office-lab</code> 檔，寫 Lab 代號、編號、房間名或寶寶名字（例如 <code>flood</code>、<code>5</code>、<code>Drip</code>）來指定。都沒對到就依開啟順序。</p></div><div id="set-kw"></div></div>
     <div class="btns">
       <button type="button" id="set-reset" class="btn ghost">恢復預設</button>
       <button type="button" id="set-cancel" class="btn">取消</button>

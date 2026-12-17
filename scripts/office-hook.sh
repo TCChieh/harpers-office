@@ -3,7 +3,7 @@
 # Called by Claude Code command hooks. Reads the hook JSON on stdin and writes
 # ~/.claude/lets-office/roster.js. Stores ONLY: session id, project folder
 # name, status, process id, start/update time, when the current stretch of work
-# began and how long the last one took, the optional lab key from
+# began and how long the last one took, the optional lab pin from
 # <project>/.claude/office-lab, and for subagents their id, type and status.
 # Never stores prompt content.
 #
@@ -33,7 +33,8 @@ get hook_event_name; EVENT="$REPLY"
 get session_id;      SID="${REPLY//[^A-Za-z0-9_-]/}"; SID="${SID:0:64}"
 [ -n "$EVENT" ] && [ -n "$SID" ] || exit 0
 
-get cwd; CWD="$REPLY"; [ -n "$CWD" ] || CWD="${CLAUDE_PROJECT_DIR:-}"
+# the project root, not the current cwd: a `cd` into a subfolder must not rename the session or drop its lab pin
+get cwd; CWD="${CLAUDE_PROJECT_DIR:-$REPLY}"
 CWD="${CWD//\\\"/}"; CWD="${CWD//\\\\//}"; CWD="${CWD//\\//}"    # Windows C:\\Users\\x → C:/Users/x
 while [ "${CWD%/}" != "$CWD" ]; do CWD="${CWD%/}"; done
 PROJECT="${CWD##*/}"
@@ -46,11 +47,15 @@ if [ -n "${EPOCHSECONDS:-}" ]; then NOW=$EPOCHSECONDS; else NOW=$(date +%s); fi
 get agent_id;   AID="${REPLY//[^A-Za-z0-9_-]/}"; AID="${AID:0:64}"
 get agent_type; ATYPE="${REPLY//[$BADCH]/}"; ATYPE="${ATYPE:0:40}"
 
-# optional per-project lab pin: first word of <cwd>/.claude/office-lab (e.g. "flood")
+# optional per-project lab pin: first line of <project>/.claude/office-lab — a lab key, type, number, room or creature name
+# (e.g. "flood", "5", "Drip", "Heat Lab"); the page does the matching
 LAB=""
 if [ -n "$CWD" ] && [ -f "$CWD/.claude/office-lab" ]; then
   read -r LAB < "$CWD/.claude/office-lab" 2>/dev/null
-  LAB="${LAB%% *}"; LAB="${LAB//[^A-Za-z]/}"; LAB="${LAB:0:12}"
+  LAB="${LAB//[$BADCH]/}"
+  while [ "${LAB# }" != "$LAB" ]; do LAB="${LAB# }"; done
+  while [ "${LAB% }" != "$LAB" ]; do LAB="${LAB% }"; done
+  LAB="${LAB:0:24}"
 fi
 
 # ---- the long-lived Claude Code process (only looked up on SessionStart) ----

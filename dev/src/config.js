@@ -35,13 +35,13 @@ export const ROOMS = [
 ];
 // keywords that send a session to a lab, matched against the project folder name (editable in Settings)
 export const LAB_KW = {
-  heat:  'heat, thermal, temperature, uhi, lst, 熱',
+  heat:  'heat, thermal, temperature, uhi, lst, wbgt, 熱',
   air:   'air, aqi, pm25, pm2.5, pollution, emission, 空氣, 空污',
   data:  'data, platform, server, api, infra, devops, office, plugin, web, app, 資料',
   green: 'green, tree, ndvi, vegetation, park, canopy, 綠',
-  flood: 'flood, rain, hydro, water, typhoon, drainage, 淹水, 水',
+  flood: 'flood, rain, hydro, water, typhoon, drainage, soil moisture, 淹水, 土壤水, 水',
   sky:   'sky, satellite, remote, sensing, landsat, sentinel, imagery, lidar, 衛星, 遙測',
-  crowd: 'crowd, mobility, traffic, pedestrian, transit, abm, people, 人流, 交通',
+  crowd: 'crowd, mobility, traffic, pedestrian, transit, abm, people, evacuation, 人流, 交通, 避難',
 };
 ROOMS.forEach((r, i) => { r.index = i; r.color = COLORS[i]; r.no = String(i + 1).padStart(3, '0'); });
 
