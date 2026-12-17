@@ -48,7 +48,8 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 
 | Event | Status |
 |---|---|
-| `SessionStart`, `Stop` | idle |
+| `SessionStart`, `Stop` | idle (a `SessionStart` from compaction changes nothing) |
+| `Stop` while background tasks are still running | stays working until they finish |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
 | `PreToolUse` for `AskUserQuestion` | waiting for you |
 | `Notification` of type `permission_prompt` / `elicitation_dialog` | waiting for you |
@@ -57,7 +58,7 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 | `SubagentStart`, or a tool call carrying `agent_id` | a subagent helper appears (the parent's status is not changed) |
 | `SubagentStop` | the helper leaves |
 
-**Privacy:** only the session id, the project folder name, the status, the Claude Code process id, two timestamps, the optional lab key from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
+**Privacy:** only the session id, the project folder name, the status, the Claude Code process id, its timestamps, how long the last stretch of work took, the optional lab key from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
 
 The page polls `roster.js` every 2 seconds and seats each session in the lab that fits its project:
 
@@ -66,6 +67,8 @@ The page polls `roster.js` every 2 seconds and seats each session in the lab tha
 3. **Fallback:** sessions that match nothing take a free lab, Data Lab first.
 
 A session keeps its lab while it lives. If its own lab was taken, it borrows a free one and moves home once that lab frees up and it is between tasks. Up to seven sessions get a lab; extras wait for a seat.
+
+**Work time:** when a partner goes idle, the roster, name tag and card show how long the last stretch of work took. It runs from your prompt to the final `Stop`, including background tasks and time spent waiting for your reply.
 
 **Subagents** show up as small copies of their parent creature that follow it around, and are listed on its card.
 
