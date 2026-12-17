@@ -414,9 +414,15 @@ const tagLayer = $('#tags');
 const mkTag = (color) => { const el = document.createElement('div'); el.className = 'tag'; el.style.setProperty('--c', color); el.innerHTML = '<b></b><span></span>'; tagLayer.appendChild(el); return el; };
 agents.forEach((a) => (a.tag = mkTag(a.room.def.color)));
 
+/** Length of the last finished stretch of work, e.g. "3 分 12 秒" ("" = none yet). */
+function lastWork(a) {
+  const t = a.session ? Math.floor(Number(a.session.lastWork) || 0) : 0; if (t <= 0) return '';
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+  return h ? `${h} 小時 ${m} 分` : m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+}
 function tagText(a) {
   const s = a.status; const proj = a.session ? a.session.project : '';
-  return s === 'offline' ? '待命中' : `${a.subBusy ? '小幫手工作中' : STATUS_TEXT[s]}${proj ? ' · ' + proj : ''}`;
+  return s === 'offline' ? '待命中' : `${a.subBusy ? '小幫手工作中' : STATUS_TEXT[s]}${proj ? ' · ' + proj : ''}${s === 'idle' && lastWork(a) ? ' · 耗時 ' + lastWork(a) : ''}`;
 }
 const tmpV = new THREE.Vector3();
 function updateTags() {
@@ -506,7 +512,7 @@ function activateNav(i) {
 
 const rosterRows = agents.map((a, i) => {
   const li = document.createElement('li');
-  li.innerHTML = `<button type="button" style="--c:${a.room.def.color}"><i class="chip"></i><span class="who"><b></b><small></small></span><span class="st"></span></button>`;
+  li.innerHTML = `<button type="button" style="--c:${a.room.def.color}"><i class="chip"></i><span class="who"><b></b><small></small><small class="dur"></small></span><span class="st"></span></button>`;
   li.querySelector('button').addEventListener('click', () => { viewAgent(a); showAgentCard(a); });
   roster.appendChild(li); return li;
 });
@@ -557,6 +563,7 @@ function showAgentCard(a) {
       <div><dt>子代理</dt><dd>${a.subs.length ? `${a.subs.length} 位小幫手` : '—'}</dd></div>
       <div><dt>Session</dt><dd class="mono">${s ? esc(s.id.slice(0, 8)) : '—'}</dd></div>
       <div><dt>PID</dt><dd class="mono">${s && s.pid ? s.pid : '—'}</dd></div>
+      <div><dt>上段工作耗時</dt><dd>${lastWork(a) || '—'}</dd></div>
       <div><dt>最後更新</dt><dd data-rel>${s ? relTime(s.updated) : '—'}</dd></div>
     </dl>
     ${a.subs.length ? `<div class="subs">${a.subs.map((m) => `<span>${esc(m.type || 'agent')}</span>`).join('')}</div>` : ''}
@@ -587,6 +594,8 @@ function refreshHUD() {
     const li = rosterRows[i];
     li.querySelector('b').textContent = settings.names[i];
     li.querySelector('small').innerHTML = esc(a.session ? a.session.project : settings.rooms[i]) + (a.subs.length ? `<em>+${a.subs.length} 小幫手</em>` : '');
+    const dur = a.status === 'idle' ? lastWork(a) : '';
+    li.querySelector('.dur').textContent = dur ? `上段工作耗時 ${dur}` : '';
     const st = li.querySelector('.st'); st.className = `st s-${a.status}`; st.textContent = a.status === 'offline' ? '待命' : a.subBusy ? '小幫手' : STATUS_TEXT[a.status];
   });
   rooms.forEach((r, i) => r.sign.set(settings.rooms[i]));
@@ -668,7 +677,7 @@ function demoRoster() {
   const t = Date.now() / 1000; const base = Math.floor(t) - 3600;
   const projects = ['geo-flood-model', 'harpers-office', 'thesis-chapter-3', 'taipei-ndvi-trees', 'notion-sync'];
   const cyc = ['working', 'working', 'waiting', 'idle', 'working', 'idle'];
-  return { updated: t, sessions: projects.map((p, i) => ({ id: `demo-${i}-a1b2c3d4`, project: p, pid: 40100 + i, started: base + i * 60, updated: t - i * 7,
+  return { updated: t, sessions: projects.map((p, i) => ({ id: `demo-${i}-a1b2c3d4`, project: p, pid: 40100 + i, started: base + i * 60, updated: t - i * 7, lastWork: [192, 48, 4210, 754, 95][i],
     status: cyc[(Math.floor((t + i * 11) / 9) + i) % cyc.length],
     subs: i === 0 ? [{ id: 'agent-d1', type: 'Explore', status: 'working' }, { id: 'agent-d2', type: 'general-purpose', status: 'working' }].slice(0, 1 + (Math.floor(t / 12) % 2)) : i === 3 && Math.floor(t / 20) % 2 ? [{ id: 'agent-d3', type: 'Plan', status: 'working' }] : [] })) };
 }

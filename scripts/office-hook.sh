@@ -2,7 +2,8 @@
 # Harper's Office — session presence hook.
 # Called by Claude Code command hooks. Reads the hook JSON on stdin and writes
 # ~/.claude/lets-office/roster.js. Stores ONLY: session id, project folder
-# name, status, process id, start/update time, the optional lab key from
+# name, status, process id, start/update time, when the current stretch of work
+# began and how long the last one took, the optional lab key from
 # <project>/.claude/office-lab, and for subagents their id, type and status.
 # Never stores prompt content.
 #
@@ -83,7 +84,7 @@ else
   EVENT_FOR_MAIN="$EVENT"
 fi
 case "$EVENT_FOR_MAIN" in
-  SessionStart)      STATUS="idle" ;;
+  SessionStart)      get source; [ "$REPLY" = "compact" ] || STATUS="idle" ;;   # compaction happens mid-task
   UserPromptSubmit)  STATUS="working" ;;
   PreToolUse)        get tool_name; [ "$REPLY" = "AskUserQuestion" ] && STATUS="waiting" || STATUS="working" ;;
   PostToolUse)       STATUS="working" ;;
@@ -93,9 +94,30 @@ case "$EVENT_FOR_MAIN" in
       permission_prompt|elicitation_dialog) STATUS="waiting" ;;
       "") get message; case "$REPLY" in *permission*|*Permission*|*approve*) STATUS="waiting" ;; esac ;;
     esac ;;
-  Stop)              STATUS="idle" ;;
+  Stop)              # the reply is over, but background shells/agents may still be running
+    re='"background_tasks"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
+    if [[ $INPUT =~ $re ]]; then STATUS="working"; else STATUS="idle"; fi ;;
   SessionEnd)        STATUS="remove" ;;
 esac
+
+# ---- work timer: wstart = when this stretch of work began (0 = not working), last = seconds the previous one took ----
+NEWPROMPT=0
+if [ "$EVENT_FOR_MAIN" = "UserPromptSubmit" ]; then
+  # a finished background task wakes Claude with a <task-notification> prompt: same stretch of work, keep the timer
+  re='"prompt"[[:space:]]*:[[:space:]]*"<task-notification>'
+  [[ $INPUT =~ $re ]] || NEWPROMPT=1
+fi
+tick() {   # updates $wstart and $last
+  [[ $wstart =~ ^[0-9]+$ ]] || wstart=0
+  [[ $last =~ ^[0-9]+$ ]] || last=0
+  [ -n "$EVENT_FOR_MAIN" ] || return
+  case "$STATUS" in
+    working|waiting) if [ "$NEWPROMPT" = 1 ] || [ "$wstart" = 0 ]; then wstart="$NOW"; fi ;;
+    idle)
+      [ "$EVENT" = "Stop" ] && [ "$wstart" -gt 0 ] && last=$((NOW - wstart))
+      wstart=0 ;;
+  esac
+}
 
 # ---- lock: noclobber create is atomic and needs no external program ----
 tries=0
@@ -109,11 +131,12 @@ set +C
 trap 'rm -f "$LOCK"' EXIT
 
 # ---- read state, update this session, prune dead ones (all in bash) ----
-ids=(); projs=(); sts=(); pids=(); starts=(); upds=(); labs=()
+ids=(); projs=(); sts=(); pids=(); starts=(); upds=(); labs=(); wstarts=(); lasts=()
 found=0
 if [ -f "$STATE" ]; then
-  while IFS="$TAB" read -r id proj st pid start upd lab; do
+  while IFS="$TAB" read -r id proj st pid start upd lab wstart last; do
     [ -n "$id" ] || continue
+    [ "$lab" = "-" ] && lab=""   # tab-separated reads collapse empty fields, so "no lab" is stored as "-"
     if [ "$id" = "$SID" ]; then
       found=1
       [ "$STATUS" = "remove" ] && continue
@@ -122,17 +145,19 @@ if [ -f "$STATE" ]; then
       [ "$EVENT" = "SessionStart" ] && pid="$(find_pid)"
       st="$STATUS"; proj="$PROJECT"; lab="$LAB"
       [ -n "$EVENT_FOR_MAIN" ] && upd="$NOW"
+      tick
     else
       alive=1
       if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -0 "$pid" 2>/dev/null || alive=0; fi
       [ $((NOW - ${upd:-0})) -gt 43200 ] && alive=0
       [ "$alive" = 1 ] || continue
     fi
-    ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}"); labs+=("$lab")
+    ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}"); labs+=("$lab"); wstarts+=("${wstart:-0}"); lasts+=("${last:-0}")
   done < "$STATE"
 fi
 if [ "$found" = 0 ] && [ "$STATUS" != "remove" ]; then
-  ids+=("$SID"); projs+=("${PROJECT:-~}"); sts+=("${STATUS:-idle}"); pids+=("$(find_pid)"); starts+=("$NOW"); upds+=("$NOW"); labs+=("$LAB")
+  wstart=0; last=0; tick
+  ids+=("$SID"); projs+=("${PROJECT:-~}"); sts+=("${STATUS:-idle}"); pids+=("$(find_pid)"); starts+=("$NOW"); upds+=("$NOW"); labs+=("$LAB"); wstarts+=("$wstart"); lasts+=("$last")
 fi
 
 # ---- subagents: one row per live subagent (parent sid, agent id, type, status, start, update) ----
@@ -173,7 +198,7 @@ for ((m = 0; m < ${#s_aid[@]}; m++)); do
   subs_out+="${s_sid[$m]}$TAB${s_aid[$m]}$TAB${s_type[$m]}$TAB${s_st[$m]}$TAB${s_start[$m]}$TAB${s_upd[$m]}"$'\n'
 done
 for k in "${order[@]}"; do
-  state_out+="${ids[$k]}$TAB${projs[$k]}$TAB${sts[$k]}$TAB${pids[$k]}$TAB${starts[$k]}$TAB${upds[$k]}$TAB${labs[$k]}"$'\n'
+  state_out+="${ids[$k]}$TAB${projs[$k]}$TAB${sts[$k]}$TAB${pids[$k]}$TAB${starts[$k]}$TAB${upds[$k]}$TAB${labs[$k]:--}$TAB${wstarts[$k]}$TAB${lasts[$k]}"$'\n'
   sj=""
   for ((m = 0; m < ${#s_aid[@]}; m++)); do
     [ "${s_sid[$m]}" = "${ids[$k]}" ] || continue
@@ -181,7 +206,7 @@ for k in "${order[@]}"; do
     sj+="{\"id\":\"${s_aid[$m]}\",\"type\":\"${s_type[$m]}\",\"status\":\"${s_st[$m]}\",\"started\":$((${s_start[$m]:-0}+0))}"
   done
   [ -n "$js" ] && js+=","
-  js+="{\"id\":\"${ids[$k]}\",\"project\":\"${projs[$k]}\",\"status\":\"${sts[$k]}\",\"lab\":\"${labs[$k]}\",\"pid\":$((${pids[$k]:-0}+0)),\"started\":$((${starts[$k]:-0}+0)),\"updated\":$((${upds[$k]:-0}+0)),\"subs\":[$sj]}"
+  js+="{\"id\":\"${ids[$k]}\",\"project\":\"${projs[$k]}\",\"status\":\"${sts[$k]}\",\"lab\":\"${labs[$k]}\",\"pid\":$((${pids[$k]:-0}+0)),\"started\":$((${starts[$k]:-0}+0)),\"updated\":$((${upds[$k]:-0}+0)),\"workStart\":$((${wstarts[$k]:-0}+0)),\"lastWork\":$((${lasts[$k]:-0}+0)),\"subs\":[$sj]}"
 done
 printf '%s' "$state_out" > "$STATE"
 printf '%s' "$subs_out" > "$SUBS"
