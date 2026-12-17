@@ -262,7 +262,7 @@ export function buildWorld(scene, reduced, hourOverride) {
   const nbr = (n) => { const i = (n / 4) | 0, j = n % 4, o = []; if (i > 0) o.push(nIdx(i - 1, j)); if (i < 3) o.push(nIdx(i + 1, j)); if (j > 0) o.push(nIdx(i, j - 1)); if (j < 3) o.push(nIdx(i, j + 1)); return o; };
   const lit = (n) => nbr(n).length >= 3;               // the 4 outer corners are plain bends
   const obstacles = [];                                 // things cars must not hit (walkers + agents, filled below / by main)
-  const cars = [];
+  const cars = [], way = { x: 0, z: 0, yaw: 0 };
   /** How far (x,z), for a body of radius r, intrudes on a vehicle: its body (moving or parked) or the road just ahead of a moving one. 0 = free. */
   const carIntrusion = (x, z, r, bodyOnly = false) => {
     let pen = 0;
@@ -272,10 +272,17 @@ export function buildWorld(scene, reduced, hourOverride) {
       const fx = Math.sin(c.g.rotation.y), fz = Math.cos(c.g.rotation.y), ahead = rx * fx + rz * fz, lat = Math.abs(rx * fz - rz * fx);
       const ex = c.len / 2 + r + 0.2 - Math.abs(ahead), ez = 0.55 + r + 0.2 - lat;
       if (ex > 0 && ez > 0) pen = Math.max(pen, 0.5 + Math.min(ex, ez));
-      else if (!bodyOnly && c.v >= 0.3 && ahead > 0 && ahead < c.len / 2 + r + 1.2 + c.v * 1.2 && lat < 0.55 + r + 0.3) pen = Math.max(pen, 0.01 + (c.len / 2 + r + 1.2 + c.v * 1.2 - ahead) * 0.05);
+      else if (!bodyOnly && c.v >= 0.3 && turningNow(c)) { // mid-turn: the road ahead of it is a curve
+        for (let d = 0.5, D = 1.2 + c.v * 1.2; d < D; d += 0.5) { poseAt(c, d, way);
+          const qx = x - way.x, qz = z - way.z, sn = Math.sin(way.yaw), cs = Math.cos(way.yaw);
+          if (Math.abs(qx * sn + qz * cs) < c.len / 2 + r && Math.abs(qx * cs - qz * sn) < c.wid / 2 + r + 0.3) { pen = Math.max(pen, 0.01 + (D - d) * 0.05); break; } }
+      } else if (!bodyOnly && c.v >= 0.3 && ahead > 0 && ahead < c.len / 2 + r + 1.2 + c.v * 1.2 && lat < 0.55 + r + 0.3) pen = Math.max(pen, 0.01 + (c.len / 2 + r + 1.2 + c.v * 1.2 - ahead) * 0.05);
     }
     return pen;
   };
+  /** Is (x,z) inside the side of a vehicle that is driving past? Nobody steps into that, however long they have waited (a parked one could block them for good). */
+  const inFlank = (x, z) => cars.some((c) => { if (c.v < 0.2) return false; const P = c.g.position, rx = x - P.x, rz = z - P.z, fx = Math.sin(c.g.rotation.y), fz = Math.cos(c.g.rotation.y);
+    return Math.abs(rx * fx + rz * fz) < c.len / 2 - 0.1 && Math.abs(rx * fz - rz * fx) < c.wid / 2 + 0.15; });
   /** May a body step from (x0,z0) to (x1,z1)? Never further into a vehicle's way. */
   const canStep = (x0, z0, x1, z1, r) => { const p1 = carIntrusion(x1, z1, r); return p1 === 0 || p1 <= carIntrusion(x0, z0, r) + 1e-6; };
 
@@ -411,7 +418,8 @@ export function buildWorld(scene, reduced, hourOverride) {
         const nt = Math.min(1, w.t + (w.sp * (w.e && w.e.cross ? 1.35 : 1) * dt * k) / L);
         const x1 = A.x + dx * nt + (-dz / l) * w.j, z1 = A.z + dz * nt + (dx / l) * w.j;
         // valve: a walker blocked on the road for a few seconds keeps going — the car is already holding back for it
-        if (canStep(w.pos.x, w.pos.z, x1, z1, 0.3) || w.hold > VALVE) { w.t = nt; w.hold = 0; } else { held = true; w.hold = (w.hold || 0) + dt; }
+        if (w.hold > VALVE) w.force = true; else if (w.force && carIntrusion(x1, z1, 0.3) === 0) w.force = false;
+        if ((w.force && (!inFlank(x1, z1) || inFlank(w.pos.x, w.pos.z))) || canStep(w.pos.x, w.pos.z, x1, z1, 0.3)) { w.t = nt; w.hold = 0; } else { held = true; w.hold = (w.hold || 0) + dt; }
       }
       pp.lerpVectors(A, B, w.t); pp.x += (-dz / l) * w.j; pp.z += (dx / l) * w.j;
       pp.y = w.waiting || held ? 0 : Math.abs(Math.sin(t * 8 * w.sp + w.ph)) * 0.05;
@@ -446,62 +454,112 @@ export function buildWorld(scene, reduced, hourOverride) {
       g.add(box(1.25, 1.25, 4.2, m, 0, 0.88, 0), box(1.27, 0.34, 3.6, glass, 0, 1.12, -0.15), box(1.1, 0.06, 3.8, std('#ffffff'), 0, 1.53, 0));
       wheels(g, [-0.62, 0.62], [-1.4, 1.4]); lights(g, 0.95, 0.5, 2.11, -2.11); return 4.2; },
   };
+  // every vehicle starts on a lane of its own, clear of the junctions, so none spawn inside each other
+  const freeLanes = []; for (let a = 0; a < 16; a++) for (const b of nbr(a)) freeLanes.push([a, b]);
   VEH.forEach(({ kind, n }) => { for (let i = 0; i < n; i++) {
     const g = new THREE.Group(); scene.add(g);
     const len = MAKE[kind](g, i);
     g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-    const a = (Math.random() * 16) | 0, ns = nbr(a);
-    const b0 = ns[(Math.random() * ns.length) | 0]; const nn = nbr(b0).filter((x) => x !== a);
-    cars.push({ g, a, b: b0, nb: nn[(Math.random() * nn.length) | 0], t: Math.random() * 0.6, len, vmax: kind === 'bus' ? rand(3.2, 4) : rand(4.5, 6.5), v: 0, init: true });
+    const [a, b0] = freeLanes.splice((Math.random() * freeLanes.length) | 0, 1)[0], nn = nbr(b0).filter((x) => x !== a);
+    cars.push({ g, a, b: b0, nb: nn[(Math.random() * nn.length) | 0], t: rand(0.27, 0.6), len, wid: kind === 'bus' ? 1.27 : kind === 'van' ? 1.1 : 1.02, vmax: kind === 'bus' ? rand(3.2, 4) : rand(4.5, 6.5), v: 0 });
   } });
-  const ca = new THREE.Vector3(), cb = new THREE.Vector3(), tgt = new THREE.Vector3();
+  const ca = new THREE.Vector3(), cb = new THREE.Vector3();
   const STOP = 4.1; // front bumper stops this far from the junction centre (zebra ends at 3.6)
-  const boxX = new Array(16).fill(false), boxZ = new Array(16).fill(false), boxL = new Array(16).fill(false), NPOS = [...Array(16).keys()].map((n) => nPos(n));
+  const NPOS = [...Array(16).keys()].map((n) => nPos(n));
   /** Does a → b → nb turn left (across the oncoming lane)? Cars drive on the right. */
   const isLeft = (a, b, nb) => { const A = NPOS[a], B = NPOS[b], N = NPOS[nb]; return (N.x - B.x) * (B.z - A.z) - (N.z - B.z) * (B.x - A.x) > 0.5; };
+  const LANE = 1.05, TURN = 3; // lane centre's offset from the road centre; turns are curves from TURN before to TURN after the junction centre
+  /** Pose on the way a → b → nb, `s` metres past the centre of junction b (negative = before it). */
+  const pathPose = (a, b, nb, s, out) => {
+    const A = NPOS[a], B = NPOS[b], N = NPOS[nb], l1 = Math.hypot(B.x - A.x, B.z - A.z), l2 = Math.hypot(N.x - B.x, N.z - B.z);
+    const ix = (B.x - A.x) / l1, iz = (B.z - A.z) / l1, ox = (N.x - B.x) / l2, oz = (N.z - B.z) / l2;
+    if (s <= -TURN || s >= TURN || ix * ox + iz * oz > 0.5) { // straight: on the lane itself
+      const dx = s < 0 ? ix : ox, dz = s < 0 ? iz : oz;
+      out.x = B.x + dx * s - dz * LANE; out.z = B.z + dz * s + dx * LANE; out.yaw = Math.atan2(dx, dz); return out;
+    }
+    const u = (s + TURN) / (2 * TURN), w = 1 - u; // quadratic curve whose control point is where the two lanes meet
+    const p0x = -ix * TURN - iz * LANE, p0z = -iz * TURN + ix * LANE, p2x = ox * TURN - oz * LANE, p2z = oz * TURN + ox * LANE, p1x = -(iz + oz) * LANE, p1z = (ix + ox) * LANE;
+    out.x = B.x + w * w * p0x + 2 * w * u * p1x + u * u * p2x; out.z = B.z + w * w * p0z + 2 * w * u * p1z + u * u * p2z;
+    out.yaw = Math.atan2(w * (p1x - p0x) + u * (p2x - p1x), w * (p1z - p0z) + u * (p2z - p1z)); return out;
+  };
+  /** Real metres driven per metre of `s` inside a turn (right turns cut the corner, left turns swing wide); 1 when going straight. */
+  const turnScale = (a, b, nb) => {
+    if (a == null) return 1;
+    const key = a * 256 + b * 16 + nb; if (scales[key]) return scales[key];
+    const p = {}, q = {}; let len = 0; pathPose(a, b, nb, -TURN, p);
+    for (let i = 1; i <= 24; i++) { pathPose(a, b, nb, -TURN + (i * TURN) / 12, q); len += Math.hypot(q.x - p.x, q.z - p.z); p.x = q.x; p.z = q.z; }
+    return (scales[key] = len / (2 * TURN));
+  };
+  const scales = {};
+  /** Metres of road between s0 and s1 on the way a → b → nb (a right turn is shorter than its `s` says). */
+  const roadLen = (a, b, nb, s0, s1) => s1 - s0 - Math.max(0, Math.min(s1, TURN) - Math.max(s0, -TURN)) * (1 - Math.min(1, turnScale(a, b, nb)));
+  /** Do two vehicle bodies (poses + sizes) touch, keeping `pad` metres of air between them? */
+  const bodiesHit = (p, pl, pw, q, ql, qw, pad) => {
+    const dx = q.x - p.x, dz = q.z - p.z;
+    for (const y of [p.yaw, p.yaw + Math.PI / 2, q.yaw, q.yaw + Math.PI / 2]) {
+      const half = (yaw, l, w) => (Math.abs(Math.cos(yaw - y)) * l + Math.abs(Math.sin(yaw - y)) * w) / 2;
+      if (Math.abs(dx * Math.sin(y) + dz * Math.cos(y)) > half(p.yaw, pl, pw) + half(q.yaw, ql, qw) + pad) return false;
+    }
+    return true;
+  };
+  const CLEAR = 3.9; // a vehicle has left the junction once its rear is this far past the centre
+  const clashes = new Map();
+  /** Can vehicles c (a → n → nb) and o (oa → n → onb) touch anywhere on their ways through junction n? (computed once per combination) */
+  const clash = (n, a, nb, c, oa, onb, o) => {
+    if (nb === onb) return true; // both merge into the same lane
+    const key = [n, a, nb, c.len, oa, onb, o.len].join();
+    if (!clashes.has(key)) {
+      const way = (x, y, q) => { const r = []; for (let s = -STOP - q.len / 2; s <= CLEAR + q.len / 2; s += 0.3) r.push(pathPose(x, n, y, s, {})); return r; };
+      const W1 = way(a, nb, c), W2 = way(oa, onb, o);
+      clashes.set(key, W1.some((p) => W2.some((q) => bodiesHit(p, c.len, c.wid, q, o.len, o.wid, 0.2))));
+    }
+    return clashes.get(key);
+  };
+  /** Is junction c.b free for c? Every vehicle holds its way through from the moment it commits until its rear is out; crossing ways never overlap in time. */
+  const junctionFree = (c) => cars.every((o) => {
+    if (o === c) return true;
+    if (o.b === c.b && o.go === c.b) return o.a === c.a || !clash(c.b, c.a, c.nb, c, o.a, o.nb, o);
+    if (o.a === c.b && o.prev != null && o.t * 24 - o.len / 2 < CLEAR) return o.prev === c.a || !clash(c.b, c.a, c.nb, c, o.prev, o.b, o);
+    return true;
+  }); // (vehicles from our own approach are simply followed)
+  const pose = { x: 0, z: 0, yaw: 0 };
+  /** Where vehicle c will be `d` metres further on. */
+  const poseAt = (c, d, pose) => { const s = c.t * 24 + d; return s < 12 && c.prev != null ? pathPose(c.prev, c.a, c.b, s, pose) : pathPose(c.a, c.b, c.nb, s - 24, pose); };
+  const turningNow = (c) => { const s = c.t * 24; return s < TURN ? c.prev != null && turnScale(c.prev, c.a, c.b) !== 1 : s > 24 - TURN - 2 && turnScale(c.a, c.b, c.nb) !== 1; };
+  const place = (c) => { poseAt(c, 0, pose); c.g.position.set(pose.x, 0, pose.z); c.g.rotation.y = pose.yaw; };
+  cars.forEach(place);
   ups.push((t, dt) => {
     const k = reduced ? 0.3 : 1;
     const lanes = {};
     cars.forEach((c) => (lanes[c.a * 16 + c.b] ||= []).push(c));
-    // which junction boxes hold a car right now, and moving along which axis
-    for (let n = 0; n < 16; n++) { boxX[n] = false; boxZ[n] = false; boxL[n] = false; }
-    cars.forEach((c) => { const P = c.g.position, ax = Math.abs(Math.sin(c.g.rotation.y)) > 0.7;
-      for (const n of [c.a, c.b]) { const N = NPOS[n]; if (Math.abs(P.x - N.x) < 3.9 + c.len * 0.3 && Math.abs(P.z - N.z) < 3.9 + c.len * 0.3) {
-        if (ax) boxX[n] = true; else boxZ[n] = true;
-        // a car turning left here sweeps across the oncoming lanes: keep the box closed to everyone else until it is out
-        if (n === c.a && c.prev != null && isLeft(c.prev, c.a, c.b)) boxL[n] = c;
-      } }
-      if (c.go === c.b && isLeft(c.a, c.b, c.nb) && (1 - c.t) * 24 - c.len / 2 < STOP + 2) boxL[c.b] = c; // a committed left turn at the line reserves the box
-    });
     cars.forEach((c) => {
       ca.copy(nPos(c.a)); cb.copy(nPos(c.b)); const L = ca.distanceTo(cb);
       const dx = cb.x - ca.x, dz = cb.z - ca.z, l = Math.hypot(dx, dz), fx = dx / l, fz = dz / l;
       let v = c.vmax;
       // 1) keep a gap behind whoever is ahead on the same lane
-      for (const o of lanes[c.a * 16 + c.b]) if (o !== c && o.t > c.t) { const gap = (o.t - c.t) * L - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); }
-      for (const o of lanes[c.b * 16 + c.nb] || []) { const gap = (1 - c.t) * L + o.t * 24 - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); } // queue into the next block too
+      for (const o of lanes[c.a * 16 + c.b]) if (o !== c && o.t > c.t) { const gap = Math.min(roadLen(o.a, o.b, o.nb, (c.t - 1) * L, (o.t - 1) * L), roadLen(o.prev, o.a, o.b, c.t * L, o.t * L)) - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); }
+      for (const o of lanes[c.b * 16 + c.nb] || []) { const gap = roadLen(c.a, c.b, c.nb, (c.t - 1) * L, o.t * 24) - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); } // queue into the next block too
+      for (const o of cars) if (o.a === c.b && o.prev === c.a && o.b !== c.nb && o.t * 24 - o.len / 2 < CLEAR) { const gap = roadLen(c.a, c.b, o.b, (c.t - 1) * L, o.t * 24) - (o.len + c.len) / 2; v = Math.min(v, Math.max(0, (gap - 1.2) * 1.5)); } // the one ahead is turning off another way: wait until its tail is out
       // 2) traffic light at the junction ahead. A car is "committed" (c.go === c.b) once it may enter: on green with room
-      //    on the far side and no cross traffic in the box, or on amber when it is too close/fast to stop. Committed cars
-      //    always clear the junction; everyone else stops at the line, so nobody ends up parked on a zebra or in the box.
+      //    on the far side, or on amber when it is too close/fast to stop — and only if nobody whose way crosses ours holds
+      //    the junction (see junctionFree). Committed cars always clear the junction; everyone else stops at the line, so nobody ends up parked on a zebra or in the box.
       const front = (1 - c.t) * L - c.len / 2, axis = fx !== 0 ? 'x' : 'z';
       const st = lit(c.b) ? sig(c.b, axis, t)[0] : 'g';
       if (front < STOP + 6) {
         let exitGap = 99; for (const o of lanes[c.b * 16 + c.nb] || []) exitGap = Math.min(exitGap, o.t * 24 - o.len / 2);
         for (const o of cars) if (o !== c && o.b === c.b && o.go === c.b && o.nb === c.nb && (1 - o.t) * 24 < (1 - c.t) * L) exitGap -= o.len + 1.5; // space already promised to cars entering ahead of us
-        const crossBusy = axis === 'x' ? boxZ[c.b] : boxX[c.b];
         // left turn across the oncoming lane: wait for a gap in oncoming traffic (permissive left)
         const B = NPOS[c.b], N2 = NPOS[c.nb], ox = B.x + (B.x - ca.x), oz = B.z + (B.z - ca.z);
         const left = isLeft(c.a, c.b, c.nb);
         let oncoming = false;
         if (left) { const on = NPOS.findIndex((P) => Math.abs(P.x - ox) < 0.1 && Math.abs(P.z - oz) < 0.1);
           if (on >= 0) for (const o of lanes[on * 16 + c.b] || []) { const of = (1 - o.t) * 24 - o.len / 2; if (of < 9 + o.v * 1.5 && (o.v > 0.4 || o.go === c.b)) oncoming = true; } }
-        const exitOk = exitGap > 4.1 + c.len + 1.5, roomy = exitOk && !crossBusy && !oncoming && (!boxL[c.b] || boxL[c.b] === c);
-        if (c.go !== c.b && ((st === 'g' && roomy) || (st === 'y' && exitOk && front > STOP - 0.3 && cantStop(c.v, front - STOP)) || front < STOP - 0.3)) c.go = c.b;
-        // still before the line and it stopped being safe to enter: no room on the far side → always stop (never park in the box);
-        // light changed / oncoming car → stop unless too close to stop comfortably
-        else if (c.go === c.b && front > STOP - 0.3 && (!exitOk || (!cantStop(c.v, front - STOP) && (st !== 'g' || !roomy)))) c.go = -1;
+        const exitOk = exitGap > 4.1 + c.len + 1.5, past = front < STOP - 0.3;
+        if (c.go !== c.b) { if (((st === 'g' && exitOk && !oncoming) || (st === 'y' && exitOk && cantStop(c.v, front - STOP)) || past) && junctionFree(c)) c.go = c.b; }
+        // still before the line and it stopped being wise to enter (light, oncoming car, no room on the far side) → stop, if that is still comfortable
+        else if (!past && !cantStop(c.v, front - STOP) && (st !== 'g' || !exitOk || oncoming)) c.go = -1;
       }
-      if (c.go !== c.b) v = carSignalCap(v, 'r', front, STOP);
+      if (c.go !== c.b) v = front < STOP - 0.3 ? 0 : carSignalCap(v, 'r', front, STOP);
       const key = c.a * 16 + c.b, mz = midOnLane[key]; // push-button zebra half-way along this block
       if (mz) {
         const fm = L / 2 - c.t * L - c.len / 2, ms = midCar(mz);
@@ -510,27 +568,25 @@ export function buildWorld(scene, reduced, hourOverride) {
         if (c.goM !== key) v = carSignalCap(v, 'r', fm, MSTOP);
       }
       let yieldStop = false;
-      // 3) never drive into a pedestrian or an agent — check along the lane and along the body's actual heading (mid-turn)
-      const P = c.g.position, hx = Math.sin(c.g.rotation.y), hz = Math.cos(c.g.rotation.y);
+      // 3) never drive into a pedestrian or an agent — slide the body along the way it is really going to take, turns included
+      const P = c.g.position;
       for (const ob of obstacles) {
         if (ob.on && !ob.on()) continue; // e.g. an agent waiting on the kerb is not in the road
         const o = ob.pos, rx = o.x - P.x, rz = o.z - P.z;
         if (rx * rx + rz * rz > 100) continue;
-        for (const [gx, gz] of [[fx, fz], [hx, hz]]) {
-          const ahead = rx * gx + rz * gz;
-          if (ahead < c.len / 2 - 0.1 || ahead > c.len / 2 + ob.r + 4.5) continue;
-          if (Math.abs(rx * gz - rz * gx) < 0.6 + ob.r + 0.35) { const gp = ahead - c.len / 2 - ob.r - 0.7; v = Math.min(v, gp < 0.4 ? 0 : gp * 1.6); yieldStop = true; }
+        for (let d = 0; d <= 5.2; d += 0.4) {
+          poseAt(c, d, pose);
+          const qx = o.x - pose.x, qz = o.z - pose.z, sn = Math.sin(pose.yaw), cs = Math.cos(pose.yaw), ahead = qx * sn + qz * cs;
+          if (Math.abs(ahead) > c.len / 2 + ob.r + 0.1 || Math.abs(qx * cs - qz * sn) > c.wid / 2 + ob.r + 0.35) continue;
+          if (d === 0 && ahead < c.len / 2 - 0.1) break; // right beside us, not in our way: it waits for us to pass
+          v = Math.min(v, d < 1 ? 0 : (d - 0.6) * 1.6); yieldStop = true; break;
         }
       }
       if (yieldStop && v < c.v) c.v = v; else c.v += (v - c.v) * Math.min(1, dt * (v < c.v ? 6 : 2)); // brake hard for people
-      c.t += (c.v * dt * k) / L;
-      if (c.t >= 1) { c.prev = c.a; c.a = c.b; c.b = c.nb; const ns = nbr(c.b).filter((n) => n !== c.a); c.nb = ns[(Math.random() * ns.length) | 0]; c.t = 0; c.go = -1; c.goM = -1; ca.copy(nPos(c.a)); cb.copy(nPos(c.b)); }
-      const ex = cb.x - ca.x, ez = cb.z - ca.z, el = Math.hypot(ex, ez);
-      tgt.lerpVectors(ca, cb, c.t); tgt.x += (-ez / el) * 1.05; tgt.z += (ex / el) * 1.05; // drive on the right
-      if (c.init) { c.g.position.copy(tgt); c.g.rotation.y = Math.atan2(ex, ez); c.init = false; }
-      c.g.position.lerp(tgt, Math.min(1, dt * 10));
-      const yaw = Math.atan2(ex, ez);
-      c.g.rotation.y += ((yaw - c.g.rotation.y + Math.PI * 3) % (Math.PI * 2) - Math.PI) * Math.min(1, dt * 8);
+      const turning = c.t * L < TURN ? turnScale(c.prev, c.a, c.b) : (1 - c.t) * L < TURN ? turnScale(c.a, c.b, c.nb) : 1;
+      c.t += (c.v * dt * k) / (L * turning);
+      if (c.t >= 1) { const from = lanes[c.a * 16 + c.b]; from.splice(from.indexOf(c), 1); c.prev = c.a; c.a = c.b; c.b = c.nb; const ns = nbr(c.b).filter((n) => n !== c.a); c.nb = ns[(Math.random() * ns.length) | 0]; c.t = 0; c.go = -1; c.goM = -1; (lanes[c.a * 16 + c.b] ||= []).push(c); }
+      place(c);
     });
   });
 
