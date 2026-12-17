@@ -50,7 +50,7 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 | Event | Status |
 |---|---|
 | `SessionStart`, `Stop` | idle (a `SessionStart` from compaction changes nothing) |
-| `Stop` while background tasks are still running | stays working until they finish; background shells are checked every 30 s, so one that ends silently is noticed too |
+| `Stop` while background tasks are still running | stays working until they finish; background shells are checked every 30 s, so one that ends silently is noticed too. Monitors only wait for events, so they don't count |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
 | `PreToolUse` for `AskUserQuestion` | waiting for you |
 | `Notification` of type `permission_prompt` / `elicitation_dialog` | waiting for you |
@@ -58,6 +58,7 @@ The plugin registers command hooks for `SessionStart`, `UserPromptSubmit`, `PreT
 | `SessionEnd` | removed |
 | `SubagentStart`, or a tool call carrying `agent_id` | a subagent helper appears (the parent's status is not changed) |
 | `SubagentStop` | the helper leaves |
+| any event, when another session was moved to the background or is an unused spare | that session's partner leaves; the background session has its own |
 
 **Privacy:** only the session id, the project folder name, the status, the Claude Code process id, its timestamps, how long the last stretch of work took, the optional lab pin from `.claude/office-lab`, and each subagent's id, type (e.g. `Explore`) and status are stored. The types and statuses of the background tasks in the latest `Stop` (never their commands or descriptions) go to `last-background.log`. Prompt text, tool inputs and outputs are never written anywhere. Sessions whose process has exited are pruned automatically.
 

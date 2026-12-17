@@ -3,6 +3,14 @@
 Notable changes to Harper's Office, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 Releases before 1.3.0 are not recorded here.
 
+## [1.5.3] - 2026-12-17
+
+### Fixed
+- A partner no longer stays "working" after a reply just because a monitor is still watching for events (e.g. comments on
+  an artifact). Claude Code itself shows such a session as idle. Background shells and agents still count as work.
+- A session moved to the background no longer leaves a second partner behind that stays "working" forever; only the
+  background session is shown. Spare sessions that Claude Code starts in advance are hidden too.
+
 ## [1.5.2] - 2026-12-17
 
 ### Fixed
