@@ -184,6 +184,8 @@ dialog code{font-family:var(--mono);font-size:12px;background:rgba(255,255,255,.
 #legend-layer b{font-size:15px;display:flex;align-items:center;gap:8px}
 #legend-layer b::before{content:'';width:12px;height:12px;border-radius:4px;background:var(--c,#fff);box-shadow:0 0 10px var(--c,#fff)}
 #legend-layer small{font-size:11px;color:var(--mute)}
+#legend-layer .ramp{display:block;height:6px;width:170px;border-radius:3px;margin-top:5px;background:var(--c,#fff)}
+#legend-layer .range{font-style:normal;font-family:var(--mono);font-size:10px;color:var(--mute);white-space:nowrap}
 .scale{display:flex;flex-direction:column;gap:4px;font-family:var(--mono);font-size:10px;color:var(--mute)}
 .scale i{display:block;width:64px;height:6px;border:1.5px solid #cfd8ff;border-top:0;background:linear-gradient(90deg,#cfd8ff 50%,transparent 50%) 0 100%/100% 2px no-repeat}
 /* dex-style header on the info card */
@@ -263,7 +265,7 @@ dialog code{font-family:var(--mono);font-size:12px;background:rgba(255,255,255,.
 
 <aside id="legend" class="hud panel d3" aria-label="地圖圖例">
   <svg class="north" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="rgba(200,210,255,.35)"/><path d="M20 5 L26 22 L20 19 L14 22 Z" fill="#ff4d5e"/><path d="M20 35 L14 22 L20 25 L26 22 Z" fill="#cfd8ff"/><text x="20" y="4" font-size="0" fill="#fff">N</text></svg>
-  <div id="legend-layer"><span>TWIN LAYER</span><b>Heat</b><small>地表溫度</small></div>
+  <div id="legend-layer"><span>TWIN LAYER</span><b>Heat</b><small>地表溫度</small><i class="ramp" aria-hidden="true"></i><em class="range"></em></div>
   <div class="scale"><i></i>10 m</div>
 </aside>
 
