@@ -3,6 +3,17 @@
 Notable changes to Harper's Office, newest first. Versions follow [Semantic Versioning](https://semver.org/).
 Releases before 1.3.0 are not recorded here.
 
+## [1.5.2] - 2026-12-17
+
+### Fixed
+- A partner no longer stays "working" after its background shells have ended without waking Claude. A small watcher checks
+  on them every 30 seconds and sets the partner idle about a minute after the last one ends.
+- Background tasks that `Stop` lists as already finished no longer count as work.
+- A subagent helper no longer comes back when its last tool event arrives after it has finished.
+
+### Added
+- `last-background.log` notes the types and statuses of the background tasks in the latest `Stop`, for troubleshooting.
+
 ## [1.5.1] - 2026-12-17
 
 ### Added
