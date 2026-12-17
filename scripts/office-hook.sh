@@ -74,12 +74,13 @@ find_pid() {
 
 # ---- decide new status (empty = leave unchanged, "remove" = delete) ----
 STATUS=""
-SUBACT=""   # add | work | remove | clear (all subagents of this session)
+SUBACT=""   # add | work | touch | remove | clear (all subagents of this session)
 if [ -n "$AID" ]; then
   case "$EVENT" in
     SubagentStart)            SUBACT="add" ;;
     SubagentStop)             SUBACT="remove" ;;
-    PreToolUse|PostToolUse)   SUBACT="work" ;;
+    PreToolUse)               SUBACT="work" ;;
+    PostToolUse)              SUBACT="touch" ;;   # may arrive after SubagentStop: must never bring a finished helper back
   esac
 fi
 [ "$EVENT" = "SessionEnd" ] && SUBACT="clear"
@@ -88,6 +89,33 @@ if [ -n "$SUBACT" ] && [ "$SUBACT" != "clear" ]; then
 else
   EVENT_FOR_MAIN="$EVENT"
 fi
+# background tasks listed by Stop: BG = how many are still running, BGSHELL = how many of those are shells,
+# BGAGENT = how many can own subagents, BGLOG = "type:status ..." (never descriptions or commands)
+BG=0; BGSHELL=0; BGAGENT=0; BGLOG=""; BGKNOWN=0; WATCH=0
+count_bg() {
+  local re='"background_tasks"[[:space:]]*:[[:space:]]*\[(.*)' rest obj type st
+  [[ $INPUT =~ $re ]] || return
+  BGKNOWN=1; rest="${BASH_REMATCH[1]}"; rest="${rest%%\"session_crons\"*}"
+  # quotes inside string values are escaped, so "id" / "type" / "status" with bare quotes are always real keys
+  local key='"(id|type|status)"[[:space:]]*:[[:space:]]*"([^"\\]*)"(.*)'
+  type=""; st=""; obj=0
+  flush() {
+    [ "$obj" = 1 ] || return
+    BGLOG+="${type:-?}:${st:-?} "
+    case "$st" in completed|failed|killed|stopped|cancelled|canceled|done|error) return ;; esac
+    BG=$((BG+1))
+    case "$type" in shell) BGSHELL=$((BGSHELL+1)) ;; subagent|workflow|teammate) BGAGENT=$((BGAGENT+1)) ;; esac
+  }
+  while [[ $rest =~ $key ]]; do
+    rest="${BASH_REMATCH[3]}"
+    case "${BASH_REMATCH[1]}" in
+      id)     flush; obj=1; type=""; st="" ;;
+      type)   type="${BASH_REMATCH[2]//[!A-Za-z0-9_ -]/}" ;;
+      status) st="${BASH_REMATCH[2]//[!A-Za-z0-9_ -]/}" ;;
+    esac
+  done
+  flush
+}
 case "$EVENT_FOR_MAIN" in
   SessionStart)      get source; [ "$REPLY" = "compact" ] || STATUS="idle" ;;   # compaction happens mid-task
   UserPromptSubmit)  STATUS="working" ;;
@@ -100,8 +128,13 @@ case "$EVENT_FOR_MAIN" in
       "") get message; case "$REPLY" in *permission*|*Permission*|*approve*) STATUS="waiting" ;; esac ;;
     esac ;;
   Stop)              # the reply is over, but background shells/agents may still be running
-    re='"background_tasks"[[:space:]]*:[[:space:]]*\[[[:space:]]*\{'
-    if [[ $INPUT =~ $re ]]; then STATUS="working"; else STATUS="idle"; fi ;;
+    count_bg
+    if [ "$BG" -gt 0 ]; then STATUS="working"; else STATUS="idle"; fi
+    # only shells left: they can end without waking Claude, so a watcher checks on them
+    [ "$BG" -gt 0 ] && [ "$BG" = "$BGSHELL" ] && WATCH=1
+    # nothing running that could own a helper: any helper still listed missed its SubagentStop
+    [ "$BGKNOWN" = 1 ] && [ "$BGAGENT" = 0 ] && SUBACT="clear" ;;
+  BackgroundDone)    STATUS="idle" ;;   # sent by office-watch.sh, not by Claude Code
   SessionEnd)        STATUS="remove" ;;
 esac
 
@@ -119,7 +152,7 @@ tick() {   # updates $wstart and $last
   case "$STATUS" in
     working|waiting) if [ "$NEWPROMPT" = 1 ] || [ "$wstart" = 0 ]; then wstart="$NOW"; fi ;;
     idle)
-      [ "$EVENT" = "Stop" ] && [ "$wstart" -gt 0 ] && last=$((NOW - wstart))
+      case "$EVENT" in Stop|BackgroundDone) true ;; *) false ;; esac && [ "$wstart" -gt 0 ] && last=$((NOW - wstart))
       wstart=0 ;;
   esac
 }
@@ -144,6 +177,8 @@ if [ -f "$STATE" ]; then
     [ "$lab" = "-" ] && lab=""   # tab-separated reads collapse empty fields, so "no lab" is stored as "-"
     if [ "$id" = "$SID" ]; then
       found=1
+      # the session moved on since the watcher looked: leave everything as it is
+      if [ "$EVENT" = "BackgroundDone" ]; then get expect; [ "$st" = "working" ] && [ "$upd" = "$REPLY" ] || exit 0; fi
       [ "$STATUS" = "remove" ] && continue
       [ -n "$PROJECT" ] || PROJECT="$proj"
       [ -n "$STATUS" ] || STATUS="$st"
@@ -160,6 +195,7 @@ if [ -f "$STATE" ]; then
     ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}"); labs+=("$lab"); wstarts+=("${wstart:-0}"); lasts+=("${last:-0}")
   done < "$STATE"
 fi
+[ "$found" = 0 ] && [ "$EVENT" = "BackgroundDone" ] && exit 0
 if [ "$found" = 0 ] && [ "$STATUS" != "remove" ]; then
   wstart=0; last=0; tick
   ids+=("$SID"); projs+=("${PROJECT:-~}"); sts+=("${STATUS:-idle}"); pids+=("$(find_pid)"); starts+=("$NOW"); upds+=("$NOW"); labs+=("$LAB"); wstarts+=("$wstart"); lasts+=("$last")
@@ -216,6 +252,15 @@ done
 printf '%s' "$state_out" > "$STATE"
 printf '%s' "$subs_out" > "$SUBS"
 printf 'window.LETS_OFFICE_ROSTER={"updated":%s,"sessions":[%s]};\n' "$NOW" "$js" > "$ROSTER"
+
+# ---- background work: note what Stop reported (types and statuses only) and watch shells until they end ----
+if [ "$EVENT" = "Stop" ] && [ -n "$BGLOG" ]; then
+  printf '%s %s %s\n' "$NOW" "${SID:0:8}" "$BGLOG" > "$OFFICE_DIR/last-background.log"
+fi
+if [ "$WATCH" = 1 ]; then
+  bash "${BASH_SOURCE[0]%/*}/office-watch.sh" "$SID" "$NOW" </dev/null >/dev/null 2>&1 &
+  disown
+fi
 
 # ---- keep the page next to roster.js so it can load it over file:// ----
 if [ "$EVENT" = "SessionStart" ] && [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "$CLAUDE_PLUGIN_ROOT/office/index.html" ]; then
