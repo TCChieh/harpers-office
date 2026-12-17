@@ -52,7 +52,7 @@ function paint(geo, color) {
 }
 
 /** Collects vertex-coloured parts in a local frame and merges them into one mesh (one draw call). */
-function makeBag() {
+export function makeBag() {
   let list = [];
   let F = new THREE.Matrix4();
   const bag = {

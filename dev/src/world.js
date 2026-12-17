@@ -3,6 +3,7 @@ import { G, BLOCK, CAMPUS, COLORS } from './config.js';
 import { neon, std, box, cyl, sphere, canvasTex, rand, setDayNeon, clamp, lerp } from './util.js';
 import { buildParks } from './parks.js';
 import { buildFunpark } from './funpark.js';
+import { buildTransit } from './transit.js';
 import { buildFuji, buildDeck, fujiViewAngle } from './fuji.js';
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -93,6 +94,7 @@ export function agentCrossStep(a, x0, z0, x1, z1, speed, dt, ctx) {
 
 export function buildWorld(scene, reduced, hourOverride) {
   const ups = [];
+  const state = { day: 1, night: 0, dusk: 0, h: 12 };
   const nightOnly = []; // materials that only glow after dark
 
   // ---------- sky ----------
@@ -383,7 +385,8 @@ export function buildWorld(scene, reduced, hourOverride) {
     if (jj >= 0 && jj < 4) cEdges[id].push({ to: cId(nIdx(i, jj), cx, -cz) });
   }
   const starts = cPos.map((_, id) => id).filter((id) => cEdges[id].length);
-  const NW = 36;
+  const transit = buildTransit(scene, state, reduced); ups.push(...transit.ups);
+  const NW = 54, CITY = 20; // most people are out on the City Loop, at the deck, the funpark or the lake; the streets stay calm
   const bodyG = new THREE.CapsuleGeometry(0.17, 0.42, 3, 8); bodyG.translate(0, 0.45, 0);
   const headG = new THREE.SphereGeometry(0.15, 8, 6); headG.translate(0, 0.95, 0);
   const bodies = new THREE.InstancedMesh(bodyG, std('#ffffff'), NW);
@@ -394,36 +397,43 @@ export function buildWorld(scene, reduced, hourOverride) {
   const pickEdge = (w) => { const es = cEdges[w.b]; const fwd = es.filter((e) => e.to !== w.a); const c = fwd.length ? fwd : es; return c[(Math.random() * c.length) | 0]; };
   for (let i = 0; i < NW; i++) {
     const a = starts[(Math.random() * starts.length) | 0];
-    const w = { a, b: a, e: null, t: 1, sp: rand(1.0, 1.5), j: rand(-0.25, 0.25), ph: rand(0, 6), pos: new THREE.Vector3(), yaw: 0 };
+    const w = { a, b: a, e: null, t: 1, sp: rand(1.0, 1.5), j: rand(-0.25, 0.25), ph: rand(0, 6), pos: new THREE.Vector3(), yaw: 0, city: i < CITY };
     // drop them somewhere along a sidewalk edge
     const side = cEdges[a].filter((e) => !e.cross); if (side.length) { w.e = side[(Math.random() * side.length) | 0]; w.b = w.e.to; w.t = Math.random(); }
     walkers.push(w); obstacles.push({ pos: w.pos, r: 0.3 });
     bodies.setColorAt(i, C(shirts[i % shirts.length]));
   }
+  transit.populate(walkers, cPos, CITY);
+  bodies.frustumCulled = heads.frustumCulled = false; // they roam far beyond the first frame's bounds
   scene.add(bodies, heads);
   const pp = new THREE.Vector3(), e = new THREE.Euler();
   ups.push((t, dt) => {
     const k = reduced ? 0.35 : 1;
     walkers.forEach((w, i) => {
-      if (w.t >= 1) { // at a corner: choose where next, wait for the walk signal before a zebra
+      if (w.t >= 1 && !w.trip) transit.depart(w, w.b);
+      if (w.t >= 1 && w.trip && !(w.waiting && w.cross) && transit.think(w, dt * k) === 'still') { // looking at the view, waiting for a train or riding it
+        e.set(0, w.yaw, 0); q.setFromEuler(e); m4.compose(w.pos, q, sc.set(1, 1, 1)); bodies.setMatrixAt(i, m4); heads.setMatrixAt(i, m4); return;
+      }
+      if (w.trip) { w.waiting = false; if (w.cross && w.t === 0) { const [st, left] = sig(w.cross.n, w.cross.axis, t); w.waiting = st !== 'g' || left < 3; } } // the outer road: only on green
+      else if (w.t >= 1) { // at a corner: choose where next, wait for the walk signal before a zebra
         if (!w.next) w.next = pickEdge(w);
         const nx = w.next;
         if (nx.cross) { const [st, left] = sig(nx.n, nx.cross, t); if (st !== 'g' || left < 3) { w.waiting = true; } else w.waiting = false; } else w.waiting = false;
         if (!w.waiting) { w.a = w.b; w.b = nx.to; w.e = nx; w.next = null; w.t = 0; }
       }
-      const A = cPos[w.a], B = cPos[w.b], L = Math.max(0.01, A.distanceTo(B));
+      const A = w.trip ? w.A : cPos[w.a], B = w.trip ? w.B : cPos[w.b], j = w.trip ? 0 : w.j, L = Math.max(0.01, A.distanceTo(B));
       const dx = B.x - A.x, dz = B.z - A.z, l = Math.hypot(dx, dz) || 1;
       let held = false;
       if (!w.waiting) {
-        const nt = Math.min(1, w.t + (w.sp * (w.e && w.e.cross ? 1.35 : 1) * dt * k) / L);
-        const x1 = A.x + dx * nt + (-dz / l) * w.j, z1 = A.z + dz * nt + (dx / l) * w.j;
+        const nt = Math.min(1, w.t + (w.sp * ((w.trip ? w.cross : w.e && w.e.cross) ? 1.35 : 1) * dt * k) / L);
+        const x1 = A.x + dx * nt + (-dz / l) * j, z1 = A.z + dz * nt + (dx / l) * j;
         // valve: a walker blocked on the road for a few seconds keeps going — the car is already holding back for it
         if (w.hold > VALVE) w.force = true; else if (w.force && carIntrusion(x1, z1, 0.3) === 0) w.force = false;
         if ((w.force && (!inFlank(x1, z1) || inFlank(w.pos.x, w.pos.z))) || canStep(w.pos.x, w.pos.z, x1, z1, 0.3)) { w.t = nt; w.hold = 0; } else { held = true; w.hold = (w.hold || 0) + dt; }
       }
-      pp.lerpVectors(A, B, w.t); pp.x += (-dz / l) * w.j; pp.z += (dx / l) * w.j;
-      pp.y = w.waiting || held ? 0 : Math.abs(Math.sin(t * 8 * w.sp + w.ph)) * 0.05;
-      w.pos.copy(pp);
+      pp.lerpVectors(A, B, w.t); pp.x += (-dz / l) * j; pp.z += (dx / l) * j;
+      pp.y += w.waiting || held ? 0 : Math.abs(Math.sin(t * 8 * w.sp + w.ph)) * 0.05;
+      w.pos.copy(pp); if (w.trip && w.t >= 1) w.pos.copy(B);
       if (l > 0.02 && !w.waiting) w.yaw = Math.atan2(dx, dz);
       e.set(0, w.yaw, 0); q.setFromEuler(e);
       m4.compose(pp, q, sc.set(1, 1, 1)); bodies.setMatrixAt(i, m4); heads.setMatrixAt(i, m4);
@@ -594,7 +604,6 @@ export function buildWorld(scene, reduced, hourOverride) {
   const fog = new THREE.Fog(0xffffff, 260, 900); scene.fog = fog;
   const tmp = new THREE.Color(), tmp2 = new THREE.Color();
   const mix3 = (key, s, out) => { out.copy(PAL.night[key]).lerp(PAL.day[key], s.day); return out.lerp(PAL.dusk[key], s.dusk * 0.5); };
-  const state = { day: 1, night: 0, dusk: 0, h: 12 };
   let acc = 1e9;
   const apply = () => {
     const s = timeOfDay(hourOverride); Object.assign(state, s);
@@ -619,5 +628,5 @@ export function buildWorld(scene, reduced, hourOverride) {
 
   ups.push(...buildParks(scene, trees, state, reduced).ups);
   ups.push(...buildFunpark(scene, state, reduced).ups);
-  return { ups, state, sun, obstacles, cars, canStep, crossStep };
+  return { ups, state, sun, obstacles, cars, walkers, transit, canStep, crossStep };
 }

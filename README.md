@@ -23,7 +23,8 @@ Restart Claude Code (or start a new session) so the hooks load, then run `/offic
 
 - **A tiny city campus on a 3×3 street grid.** In the centre is a 3D *digital twin* of the city on a map table. It cycles through seven GIS layers in rainbow order (heat, air, sensor network, green cover, flood depth, satellite, crowd density), and the ring around it breathes in the same colour.
 - **Real day and night.** The sky, sun, shadows, street lamps and city windows follow your computer's clock: morning, sunset and a neon night.
-- **Crowd flow on the streets.** Small pedestrians walk the street network like a crowd simulation, cars loop the outer road, and air-quality sensor poles change colour.
+- **Crowd flow on the streets.** Small pedestrians walk the street network like a crowd simulation, cars, taxis, vans and buses obey the traffic lights and take turns at the junctions, and air-quality sensor poles change colour.
+- **City Loop monorail.** Two trains ring the campus and stop at City South, Funpark, Fuji View and Lakeside. Pedestrians ride them to the viewing deck, the funpark and the lake (some hike the greenbelt path instead), which keeps the city streets calm.
 - **Seven labs + a Front Desk.** Each lab's door faces the plaza, and a coloured light path leads from the digital twin to the door with a moving nature sculpture on the street halfway.
 
   | # | Colour | Type | Partner | Lab | Street sculpture |
