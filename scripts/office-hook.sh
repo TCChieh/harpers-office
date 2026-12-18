@@ -89,7 +89,7 @@ if [ -n "$SUBACT" ] && [ "$SUBACT" != "clear" ]; then
 else
   EVENT_FOR_MAIN="$EVENT"
 fi
-# background tasks listed by Stop: BG = how many are still running, BGSHELL = how many of those are shells,
+# background tasks listed by Stop: BG = how many are still working (monitors only wait, so they don't count), BGSHELL = how many of those are shells,
 # BGAGENT = how many can own subagents, BGLOG = "type:status ..." (never descriptions or commands)
 BG=0; BGSHELL=0; BGAGENT=0; BGLOG=""; BGKNOWN=0; WATCH=0
 count_bg() {
@@ -103,6 +103,7 @@ count_bg() {
     [ "$obj" = 1 ] || return
     BGLOG+="${type:-?}:${st:-?} "
     case "$st" in completed|failed|killed|stopped|cancelled|canceled|done|error) return ;; esac
+    case "$type" in *[Mm]onitor*) return ;; esac   # waits for events, often all session long; Claude Code itself says idle
     BG=$((BG+1))
     case "$type" in shell) BGSHELL=$((BGSHELL+1)) ;; subagent|workflow|teammate) BGAGENT=$((BGAGENT+1)) ;; esac
   }
@@ -127,7 +128,7 @@ case "$EVENT_FOR_MAIN" in
       permission_prompt|elicitation_dialog) STATUS="waiting" ;;
       "") get message; case "$REPLY" in *permission*|*Permission*|*approve*) STATUS="waiting" ;; esac ;;
     esac ;;
-  Stop)              # the reply is over, but background shells/agents may still be running
+  Stop)              # the reply is over, but background shells/agents may still be running (a monitor is not work)
     count_bg
     if [ "$BG" -gt 0 ]; then STATUS="working"; else STATUS="idle"; fi
     # only shells left: they can end without waking Claude, so a watcher checks on them
@@ -156,6 +157,17 @@ tick() {   # updates $wstart and $last
       wstart=0 ;;
   esac
 }
+
+# ---- sessions that are not really anyone: Claude Code marks them in sessions/<pid>.json ----
+# parkedJobId = moved to the background, a new session carries on and this one never sends Stop; spare = pre-started, unused
+HIDE=" "
+for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/sessions/*.json; do
+  [ -f "$f" ] || continue
+  IFS= read -r -d '' j < "$f"
+  case "$j" in *'"parkedJobId":"'*|*'"spare":true'*) ;; *) continue ;; esac
+  re='"sessionId":"([A-Za-z0-9_-]+)"'
+  [[ $j =~ $re ]] && HIDE+="${BASH_REMATCH[1]} "
+done
 
 # ---- lock: noclobber create is atomic and needs no external program ----
 tries=0
@@ -190,6 +202,7 @@ if [ -f "$STATE" ]; then
       alive=1
       if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then kill -0 "$pid" 2>/dev/null || alive=0; fi
       [ $((NOW - ${upd:-0})) -gt 43200 ] && alive=0
+      case "$HIDE" in *" $id "*) alive=0 ;; esac   # comes back by itself with its next event
       [ "$alive" = 1 ] || continue
     fi
     ids+=("$id"); projs+=("$proj"); sts+=("$st"); pids+=("${pid:-0}"); starts+=("${start:-$NOW}"); upds+=("${upd:-$NOW}"); labs+=("$lab"); wstarts+=("${wstart:-0}"); lasts+=("${last:-0}")
